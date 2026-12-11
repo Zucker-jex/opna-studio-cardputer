@@ -120,8 +120,12 @@ static void midi_task(void *) {
     while (tud_midi_available()) {
       if (tud_midi_packet_read(packet)) {
         uint8_t cin = packet[0] & 0x0f;
-        if (cin == 0x08 || cin == 0x09 || cin == 0x0a ||
-            cin == 0x0b || cin == 0x0e) {
+        if (cin == 0x0f) {
+          uint8_t st = packet[1];
+          if (st != 0xf8) ESP_LOGI(TAG, "MIDI RT %02X", st);
+          midi_synth_system(st);
+        } else if (cin == 0x08 || cin == 0x09 || cin == 0x0a ||
+                   cin == 0x0b || cin == 0x0c || cin == 0x0d || cin == 0x0e) {
           ESP_LOGI(TAG, "MIDI %02X %02X %02X", packet[1], packet[2], packet[3]);
           midi_synth_event(packet[1], packet[2], packet[3]);
         }

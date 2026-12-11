@@ -31,6 +31,9 @@ struct MidiSynth {
   uint8_t expression[16];
   uint8_t pan[16];
   int16_t bend[16];
+  uint8_t mod[16];
+  uint8_t pressure[16];
+  uint8_t mod_phase[16];
   uint8_t sustain[16];
   uint32_t age;
   volatile int active;
@@ -145,12 +148,20 @@ static void apply_pan_channel(int ch) {
     if (S.fm[i].active && S.fm[i].ch == ch) fm_apply_pan(i);
 }
 
-static void apply_bend_channel(int ch) {
+static void apply_pitch_channel(int ch, int extra) {
+  int bend = S.bend[ch] + extra;
   for (int i = 0; i < 6; i++)
-    if (S.fm[i].active && S.fm[i].ch == ch) fm_freq(i, S.fm[i].note, S.bend[ch]);
+    if (S.fm[i].active && S.fm[i].ch == ch) fm_freq(i, S.fm[i].note, bend);
   for (int i = 0; i < 3; i++)
-    if (S.ssg[i].active && S.ssg[i].ch == ch) ssg_freq(i, S.ssg[i].note, S.bend[ch]);
+    if (S.ssg[i].active && S.ssg[i].ch == ch) ssg_freq(i, S.ssg[i].note, bend);
 }
+
+static const int8_t lfo_tri[64] = {
+  0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,
+  64,68,72,76,80,84,88,92,96,100,104,108,112,116,120,124,
+  127,124,120,116,112,108,104,100,96,92,88,84,80,76,72,68,
+  64,60,56,52,48,44,40,36,32,28,24,20,16,12,8,4
+};
 
 static void fm_note_on(int ch, int note, int vel, int patch, int bend) {
   fm_key(ch, 0);
@@ -272,15 +283,35 @@ static void handle(const struct MidiEvent &e) {
     } else if (e.d1 == 10) {
       S.pan[ch] = e.d2;
       apply_pan_channel(ch);
+    } else if (e.d1 == 1) {
+      S.mod[ch] = e.d2;
+    } else if (e.d1 == 121) {
+      S.bend[ch] = 0;
+      S.volume[ch] = 127;
+      S.expression[ch] = 127;
+      S.pan[ch] = 64;
+      S.mod[ch] = 0;
+      S.pressure[ch] = 0;
+      S.sustain[ch] = 0;
+      all_notes_off();
+      apply_volume_channel(ch);
+      apply_pan_channel(ch);
+      apply_pitch_channel(ch, 0);
     }
     break;
   case 0xC0:
     S.patch[ch] = e.d1 % ST_PATCHES;
     break;
+  case 0xD0:
+    S.pressure[ch] = e.d1;
+    break;
+  case 0xA0:
+    S.pressure[ch] = e.d2 > S.pressure[ch] ? e.d2 : S.pressure[ch];
+    break;
   case 0xE0: {
     int value = ((int)e.d2 << 7) | e.d1;
     S.bend[ch] = (int16_t)(value - 8192);
-    apply_bend_channel(ch);
+    apply_pitch_channel(ch, 0);
     break;
   }
   default: break;
@@ -298,6 +329,9 @@ void midi_synth_init(void) {
     S.expression[i] = 127;
     S.pan[i] = 64;
     S.bend[i] = 0;
+    S.mod[i] = 0;
+    S.pressure[i] = 0;
+    S.mod_phase[i] = 0;
   }
   s_q = xQueueCreate(128, sizeof(struct MidiEvent));
 }
@@ -324,6 +358,15 @@ void midi_synth_process(void) {
   if (!S.active) return;
   struct MidiEvent e;
   while (xQueueReceive(s_q, &e, 0) == pdTRUE) handle(e);
+
+  /* Software vibrato: 64-step triangle, updated once per audio block. */
+  for (int ch = 0; ch < 16; ch++) {
+    int depth = S.mod[ch] > S.pressure[ch] ? S.mod[ch] : S.pressure[ch];
+    if (!depth) continue;
+    S.mod_phase[ch] = (uint8_t)((S.mod_phase[ch] + 2) & 63);
+    int lfo = (lfo_tri[S.mod_phase[ch]] * depth * 1200) / (127 * 127);
+    apply_pitch_channel(ch, lfo);
+  }
 }
 
 void midi_synth_render(int16_t *buf, int frames) {
@@ -335,6 +378,12 @@ void midi_synth_all_notes_off(void) {
   all_notes_off();
 }
 
+void midi_synth_system(uint8_t status) {
+  /* Realtime transport: stop/reset silences notes; clock is consumed but the
+     synth has no internal sequencer to slave. */
+  if (status == 0xfc || status == 0xff) all_notes_off();
+}
+
 void midi_synth_stop(void) {
   S.active = 0;
   if (s_q) xQueueReset(s_q);
@@ -343,6 +392,7 @@ void midi_synth_stop(void) {
   memset(S.sustain, 0, sizeof(S.sustain));
   for (int i = 0; i < 16; i++) {
     S.volume[i] = 127; S.expression[i] = 127; S.pan[i] = 64; S.bend[i] = 0;
+    S.mod[i] = 0; S.pressure[i] = 0; S.mod_phase[i] = 0;
   }
   S.age = 0;
   opna_reset(&S.opna);
