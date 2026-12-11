@@ -16,7 +16,7 @@ cmake -S . -B build -G "MinGW Makefiles"
 cmake --build build
 ```
 
-Output: `opna_studio_host_cpp.exe`.
+Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 
 ## Controls
 
