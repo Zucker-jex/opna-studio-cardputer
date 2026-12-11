@@ -25,6 +25,14 @@ scrolling and zooming do not run MIDI scheduling; they only publish commands and
 read a playback position snapshot. Pause/seek invalidate the old generation
 instead of joining the worker from the UI thread.
 
+## Live changes
+
+While PLAYING, MUTE / SOLO / TARGET / segment routing / AUTO MAP / PROGRAM
+changes take effect immediately: the scheduler is rebuilt from the current
+playhead with the new routing, and active notes are re-triggered on the new
+target. Each track can use `FILE` program changes or a fixed `PROGRAM 0..7`
+from the toolbar / context menu; the override is written by SAVE/SAVE AS.
+
 ## Controls
 
 - `IMPORT MIDI` / `SAVE` / `SAVE AS`;

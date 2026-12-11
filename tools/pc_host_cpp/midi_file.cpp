@@ -263,8 +263,14 @@ bool Project::save(const std::string& p, std::string& err) const {
         wrvlq(body, (uint32_t)t.name.size());
         body.insert(body.end(), t.name.begin(), t.name.end());
         uint32_t last = 0;
+        int tgt0 = targetAt(t, 0);
+        if (t.program >= 0 && tgt0 > 0) {
+            body.push_back((uint8_t)(0xc0 | (tgt0 - 1)));
+            body.push_back((uint8_t)(t.program & 0x7f));
+        }
         for (auto& e : routed(t)) {
             if (e.target <= 0 || e.tick < last) continue;
+            if (t.program >= 0 && (e.status & 0xf0) == 0xc0) continue;
             uint8_t status = (uint8_t)((e.status & 0xf0) | (e.target - 1));
             wrvlq(body, e.tick - last); last = e.tick;
             body.push_back(status);

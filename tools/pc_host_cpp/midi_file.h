@@ -22,6 +22,7 @@ struct Track {
     int notes = 0;
     uint32_t end = 0;
     int target = 0;
+    int program = -1;   /* -1 = use program changes in the file */
     bool mute = false, solo = false;
     std::vector<Clip> clips;
     std::vector<Override> overrides;

@@ -52,9 +52,11 @@ static const int STATUS_H = 22;
 
 enum {
     CMD_OPEN = 100, CMD_SAVE, CMD_SAVEAS, CMD_AUTOMAP, CMD_PLAY,
-    CMD_PAUSE, CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_MUTE, CMD_SOLO,
+    CMD_PAUSE, CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_PROGRAM,
+    CMD_MUTE, CMD_SOLO,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
+    CMD_PROGRAM_BASE = 1300,
     CMD_DEV_BASE = 2000
 };
 
@@ -327,6 +329,14 @@ struct Host {
         } else tgt += "--";
         r = {x, TOP_H + 5, x + 130, TOP_H + 31};
         button(dc, r, tgt); buttons.push_back({r, CMD_TARGET, tgt}); x += 140;
+        std::string prog = "PROG: ";
+        if (!project.tracks.empty()) {
+            int pi = std::max(0, std::min(selected, (int)project.tracks.size() - 1));
+            if (project.tracks[pi].program >= 0) prog += std::to_string(project.tracks[pi].program);
+            else prog += "FILE";
+        } else prog += "--";
+        r = {x, TOP_H + 5, x + 94, TOP_H + 31};
+        button(dc, r, prog); buttons.push_back({r, CMD_PROGRAM, prog}); x += 100;
         r = {x, TOP_H + 5, x + 70, TOP_H + 31};
         button(dc, r, "MUTE", !project.tracks.empty() && project.tracks[selected].mute);
         buttons.push_back({r, CMD_MUTE, "MUTE"}); x += 76;
@@ -550,8 +560,8 @@ struct Host {
         if (project.tracks.empty()) return;
         project.autoMap();
         project.buildClips();
-        invalidate();
         status = "AUTO MAP";
+        liveRefresh();
     }
 
     std::vector<PlayItem> buildPlay(double baseSec) {
@@ -600,11 +610,16 @@ struct Host {
         for (auto& x : project.tracks) solo = solo || x.solo;
         for (auto& t : project.tracks) {
             if (t.mute || (solo && !t.solo)) continue;
-            for (auto& e : t.events) {
-                if (e.tick > tick) break;
-                if ((e.status & 0xf0) == 0xc0) {
-                    int tgt = project.targetAt(t, e.tick);
-                    if (tgt > 0) sendMsg((BYTE)(0xc0 | (tgt - 1)), e.d1, 0);
+            if (t.program >= 0) {
+                int tgt = project.targetAt(t, tick);
+                if (tgt > 0) sendMsg((BYTE)(0xc0 | (tgt - 1)), (BYTE)t.program, 0);
+            } else {
+                for (auto& e : t.events) {
+                    if (e.tick > tick) break;
+                    if ((e.status & 0xf0) == 0xc0) {
+                        int tgt = project.targetAt(t, e.tick);
+                        if (tgt > 0) sendMsg((BYTE)(0xc0 | (tgt - 1)), e.d1, 0);
+                    }
                 }
             }
             for (auto& c : t.clips) {
@@ -716,11 +731,17 @@ struct Host {
         invalidate();
     }
 
+    void liveRefresh() {
+        if (!playing) { invalidate(); return; }
+        cursorSec = currentSec();
+        startPlay();
+    }
+
     void assignTrack(int target) {
         if (project.tracks.empty()) return;
         project.tracks[selected].target = target;
         status = "TRACK TARGET " + std::string(TARGET_NAME[target]);
-        invalidate();
+        liveRefresh();
     }
 
     void assignRange(int target) {
@@ -730,7 +751,44 @@ struct Host {
         project.tracks[rangeTrack].overrides.push_back({a, b, target});
         hasRange = false;
         status = "RANGE TARGET " + std::string(TARGET_NAME[target]);
-        invalidate();
+        liveRefresh();
+    }
+
+    void toggleMute(int i) {
+        if (i < 0 || i >= (int)project.tracks.size()) return;
+        project.tracks[i].mute = !project.tracks[i].mute;
+        status = project.tracks[i].mute ? "MUTE ON" : "MUTE OFF";
+        liveRefresh();
+    }
+
+    void toggleSolo(int i) {
+        if (i < 0 || i >= (int)project.tracks.size()) return;
+        project.tracks[i].solo = !project.tracks[i].solo;
+        status = project.tracks[i].solo ? "SOLO ON" : "SOLO OFF";
+        liveRefresh();
+    }
+
+    void assignProgram(int prog) {
+        if (project.tracks.empty()) return;
+        project.tracks[selected].program = prog;
+        status = "PROGRAM " + std::to_string(prog);
+        liveRefresh();
+    }
+
+    void showProgramMenu(POINT pt) {
+        HMENU m = CreatePopupMenu();
+        AppendMenuA(m, MF_STRING | ((project.tracks.empty() || project.tracks[selected].program < 0) ? MF_CHECKED : 0),
+                    CMD_PROGRAM_BASE, "FILE DEFAULT");
+        for (int i = 0; i <= 7; ++i) {
+            char b[16]; std::snprintf(b, sizeof(b), "PATCH %d", i);
+            AppendMenuA(m, MF_STRING |
+                        ((!project.tracks.empty() && project.tracks[selected].program == i) ? MF_CHECKED : 0),
+                        CMD_PROGRAM_BASE + 1 + i, b);
+        }
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (cmd == CMD_PROGRAM_BASE) { project.tracks[selected].program = -1; liveRefresh(); }
+        else if (cmd >= CMD_PROGRAM_BASE + 1 && cmd <= CMD_PROGRAM_BASE + 8) assignProgram(cmd - CMD_PROGRAM_BASE - 1);
     }
 
     void showTargetMenu(int idBase, POINT pt, bool rangeMode) {
@@ -779,6 +837,13 @@ struct Host {
         for (int i = 0; i <= 10; ++i) AppendMenuA(sub, MF_STRING, CMD_TRACK_BASE + i, TARGET_NAME[i]);
         AppendMenuA(m, MF_POPUP, (UINT_PTR)sub, "TRACK ->");
         AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        HMENU psub = CreatePopupMenu();
+        for (int i = 0; i <= 7; ++i) {
+            char b[24]; std::snprintf(b, sizeof(b), "PROGRAM %d", i);
+            AppendMenuA(psub, MF_STRING, CMD_PROGRAM_BASE + 1 + i, b);
+        }
+        AppendMenuA(psub, MF_STRING, CMD_PROGRAM_BASE, "FILE DEFAULT");
+        AppendMenuA(m, MF_POPUP, (UINT_PTR)psub, "PROGRAM ->");
         AppendMenuA(m, MF_STRING, CMD_CTX_MUTE, "MUTE");
         AppendMenuA(m, MF_STRING, CMD_CTX_SOLO, "SOLO");
         AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
@@ -787,8 +852,12 @@ struct Host {
         DestroyMenu(m);
         if (cmd >= CMD_RANGE_BASE && cmd <= CMD_RANGE_BASE + 10) assignRange(cmd - CMD_RANGE_BASE);
         else if (cmd >= CMD_TRACK_BASE && cmd <= CMD_TRACK_BASE + 10) assignTrack(cmd - CMD_TRACK_BASE);
-        else if (cmd == CMD_CTX_MUTE) { project.tracks[track].mute = !project.tracks[track].mute; invalidate(); }
-        else if (cmd == CMD_CTX_SOLO) { project.tracks[track].solo = !project.tracks[track].solo; invalidate(); }
+        else if (cmd == CMD_CTX_MUTE) toggleMute(track);
+        else if (cmd == CMD_CTX_SOLO) toggleSolo(track);
+        else if (cmd >= CMD_PROGRAM_BASE && cmd <= CMD_PROGRAM_BASE + 8) {
+            if (cmd == CMD_PROGRAM_BASE) { project.tracks[track].program = -1; liveRefresh(); }
+            else assignProgram(cmd - CMD_PROGRAM_BASE - 1);
+        }
         else if (cmd == CMD_CTX_SAVEAS) saveAs();
     }
 
@@ -832,8 +901,9 @@ struct Host {
                 case CMD_ALLOFF: allOff(); status = "ALL NOTES OFF"; invalidate(); break;
                 case CMD_DEVICE: { POINT p{x, y}; ClientToScreen(hwnd, &p); if (!devices.empty()) showDeviceMenu(p); } break;
                 case CMD_TARGET: { POINT p{x, y}; ClientToScreen(hwnd, &p); showTargetMenu(CMD_TRACK_BASE, p, false); } break;
-                case CMD_MUTE: if (!project.tracks.empty()) { project.tracks[selected].mute = !project.tracks[selected].mute; invalidate(); } break;
-                case CMD_SOLO: if (!project.tracks.empty()) { project.tracks[selected].solo = !project.tracks[selected].solo; invalidate(); } break;
+                case CMD_PROGRAM: { POINT p{x, y}; ClientToScreen(hwnd, &p); if (!project.tracks.empty()) showProgramMenu(p); } break;
+                case CMD_MUTE: toggleMute(selected); break;
+                case CMD_SOLO: toggleSolo(selected); break;
                 default: break;
                 }
                 return;
@@ -844,8 +914,8 @@ struct Host {
             int i = (int)((y - trackTop() + scrollY) / rowH);
             if (i >= 0 && i < (int)project.tracks.size()) {
                 Track& t = project.tracks[i];
-                if (x >= HEADER_W - 60 && x <= HEADER_W - 42) { t.mute = !t.mute; selectTrack(i); return; }
-                if (x >= HEADER_W - 38 && x <= HEADER_W - 20) { t.solo = !t.solo; selectTrack(i); return; }
+                if (x >= HEADER_W - 60 && x <= HEADER_W - 42) { toggleMute(i); selectTrack(i); return; }
+                if (x >= HEADER_W - 38 && x <= HEADER_W - 20) { toggleSolo(i); selectTrack(i); return; }
                 selectTrack(i);
             }
             return;
@@ -927,14 +997,8 @@ struct Host {
         if (ctrl && vk == 'S') { if (shift) saveAs(); else save(); return true; }
         if (ctrl && vk == 'O') { openFile(); return true; }
         if (ctrl && vk == 'A') { autoMap(); return true; }
-        if (!ctrl && vk == 'M' && !project.tracks.empty()) {
-            project.tracks[selected].mute = !project.tracks[selected].mute;
-            invalidate(); return true;
-        }
-        if (!ctrl && vk == 'S' && !project.tracks.empty()) {
-            project.tracks[selected].solo = !project.tracks[selected].solo;
-            invalidate(); return true;
-        }
+        if (!ctrl && vk == 'M' && !project.tracks.empty()) { toggleMute(selected); return true; }
+        if (!ctrl && vk == 'S' && !project.tracks.empty()) { toggleSolo(selected); return true; }
         if (vk == VK_ESCAPE) { stopPlay(); return true; }
         return false;
     }
