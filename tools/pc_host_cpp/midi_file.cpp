@@ -66,6 +66,7 @@ bool Project::load(const std::string& p, std::string& err) {
     uint32_t hlen = rd32(d.data() + 4);
     if (hlen < 6 || d.size() < 8 + hlen) { err = "bad MIDI header"; return false; }
     uint16_t format = rd16(d.data() + 8);
+    (void)format;
     uint16_t ntracks = rd16(d.data() + 10);
     tpb = rd16(d.data() + 12);
     if (!tpb) { err = "invalid PPQ"; return false; }
@@ -126,8 +127,9 @@ bool Project::load(const std::string& p, std::string& err) {
         if (!tr.events.empty()) tracks.push_back(std::move(tr));
         pos = end;
     }
-    if (format == 0 && tracks.size() == 1 && tracks[0].channels.size() > 1)
-        tracks = splitChannels(tracks);
+    bool merged = false;
+    for (auto& t : tracks) merged = merged || t.channels.size() > 1;
+    if (merged) tracks = splitChannels(tracks);
     std::sort(tempos.begin(), tempos.end());
     std::map<uint32_t, uint32_t> dedup;
     for (auto& t : tempos) dedup[t.first] = t.second;
