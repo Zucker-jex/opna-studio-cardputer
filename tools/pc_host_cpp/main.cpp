@@ -464,8 +464,9 @@ struct Host {
             copy = logs;
         }
         int n = (int)copy.size();
-        for (int i = 0; i < 5 && i < n; ++i)
-            text(dc, 12, top + 30 + i * 15, copy[n - 5 + i], TEXT, fMono);
+        int first = n > 5 ? n - 5 : 0;
+        for (int i = first; i < n; ++i)
+            text(dc, 12, top + 30 + (i - first) * 15, copy[i], TEXT, fMono);
         fill(dc, 0, height - STATUS_H, width, STATUS_H, PANEL);
         text(dc, 12, height - STATUS_H + 4, status, CYAN, fSmall);
         std::string mode = playing ? "PLAYING" : (paused ? "PAUSED" : "STOPPED");
