@@ -27,12 +27,29 @@ enum {
 
 enum {
   EPNUM_MIDI = 1,
-  EPNUM_CDC_NOTIF = 2,
-  EPNUM_CDC_OUT = 3,
-  EPNUM_CDC_IN = 4,
+  EPNUM_CDC_NOTIF = 0x82,
+  EPNUM_CDC_OUT = 0x03,
+  EPNUM_CDC_IN = 0x84,
 };
 
 #define TUSB_DESC_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_MIDI_DESC_LEN + TUD_CDC_DESC_LEN)
+
+static const tusb_desc_device_t s_device_desc = {
+  .bLength = sizeof(tusb_desc_device_t),
+  .bDescriptorType = TUSB_DESC_DEVICE,
+  .bcdUSB = 0x0200,
+  .bDeviceClass = TUSB_CLASS_MISC,
+  .bDeviceSubClass = MISC_SUBCLASS_COMMON,
+  .bDeviceProtocol = MISC_PROTOCOL_IAD,
+  .bMaxPacketSize0 = 64,
+  .idVendor = 0x303a,
+  .idProduct = 0x4001,
+  .bcdDevice = 0x0100,
+  .iManufacturer = 1,
+  .iProduct = 2,
+  .iSerialNumber = 3,
+  .bNumConfigurations = 1,
+};
 
 static const char *s_str_desc[] = {
   (char[]){0x09, 0x04},
@@ -47,7 +64,7 @@ static const uint8_t s_cfg_desc[] = {
   TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, TUSB_DESC_TOTAL_LEN, 0, 500),
   TUD_MIDI_DESCRIPTOR(ITF_NUM_MIDI, 5, EPNUM_MIDI, 0x80 | EPNUM_MIDI, 64),
   TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, EPNUM_CDC_NOTIF, 8,
-                     EPNUM_CDC_OUT, 0x80 | EPNUM_CDC_IN, 64),
+                     EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
 };
 
 /* ------------------------------------------------------------------ */
@@ -116,6 +133,7 @@ void usb_composite_init(void) {
   esp_log_set_vprintf(usb_log_vprintf);
   ESP_LOGI(TAG, "TinyUSB composite init");
   tinyusb_config_t cfg = TINYUSB_DEFAULT_CONFIG();
+  cfg.descriptor.device = &s_device_desc;
   cfg.descriptor.string = s_str_desc;
   cfg.descriptor.string_count = sizeof(s_str_desc) / sizeof(s_str_desc[0]);
   cfg.descriptor.full_speed_config = s_cfg_desc;

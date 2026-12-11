@@ -30,8 +30,8 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 
 ```text
 ESP-IDF 5.5.6 / esp32s3
-App:    971 920 B (0xED490)
-Merged: 1 037 456 B (0xFD490)
+App:    971 936 B (0xED4A0)
+Merged: 1 037 472 B (0xFD4A0)
 ```
 
 > 原有双屏、音频、键盘、SEQ/MIX/SYS、存档和 MIDI 已在开发样机验证。
