@@ -56,6 +56,7 @@ enum {
     CMD_MUTE, CMD_SOLO, CMD_BPMDOWN, CMD_BPMUP,
     CMD_VIEW = 1400, CMD_ADDTRACK, CMD_DELTRACK, CMD_UNDO, CMD_QUANT,
     CMD_VELDOWN, CMD_VELUP, CMD_TRACKSEL, CMD_OPENPMD,
+    CMD_FILE, CMD_EDITMENU,
     CMD_TRACKPICK_BASE = 1500,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
@@ -147,7 +148,8 @@ struct Host {
 
     std::vector<Button> buttons;
     // layout
-    int arrTop() const { return TOP_H + TOOL_H; }
+    int toolH() const { return pmdLoaded ? 38 : 72; }
+    int arrTop() const { return TOP_H + toolH(); }
     int trackTop() const { return arrTop() + RULER_H; }
     int streamTop() const { return height - STREAM_H - STATUS_H; }
     int viewLeft() const { return pianoView ? 84 : HEADER_W; }
@@ -346,8 +348,8 @@ struct Host {
     void drawTop(HDC dc) {
         fill(dc, 0, 0, width, TOP_H, PANEL);
         text(dc, 14, 12, "OPNA STUDIO", GOLD, fBold);
-        text(dc, 150, 16, "// MIDI HOST", CYAN, fUI);
-        text(dc, 270, 18, "ARRANGEMENT", DIM, fSmall);
+        text(dc, 150, 16, pmdLoaded ? "// PMD HOST" : "// MIDI HOST", CYAN, fUI);
+        text(dc, 270, 18, pmdLoaded ? "PMD" : (pianoView ? "PIANO" : "ARRANGE"), DIM, fSmall);
         text(dc, 380, 15, "TIME", DIM, fSmall);
         double sec = pmdLoaded ? pmdSec() : currentSec();
         if (sec < 0) sec = 0;
@@ -367,9 +369,7 @@ struct Host {
         struct B { int id; const char* label; int w; };
         B bs[] = {
             {CMD_PLAY, "PLAY", 66}, {CMD_PAUSE, "PAUSE", 72}, {CMD_STOP, "STOP", 66},
-            {CMD_ALLOFF, "ALL OFF", 88}, {CMD_OPEN, "IMPORT MIDI", 118},
-            {CMD_SAVEAS, "SAVE AS", 88}, {CMD_SAVE, "SAVE", 74},
-            {CMD_AUTOMAP, "AUTO MAP", 94}
+            {CMD_ALLOFF, "ALL OFF", 84}, {CMD_FILE, "FILE", 70}
         };
         for (auto& b : bs) {
             x -= b.w;
@@ -381,41 +381,101 @@ struct Host {
         fill(dc, 0, TOP_H - 2, width, 2, GOLD);
     }
 
+    void showFileMenu(POINT pt) {
+        HMENU m = CreatePopupMenu();
+        AppendMenuA(m, MF_STRING, CMD_OPEN, "Import MIDI...");
+        AppendMenuA(m, MF_STRING, CMD_OPENPMD, "Import PMD...");
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuA(m, MF_STRING, CMD_SAVE, "Save");
+        AppendMenuA(m, MF_STRING, CMD_SAVEAS, "Save As...");
+        AppendMenuA(m, MF_STRING, CMD_AUTOMAP, "Auto Map");
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        switch (cmd) {
+        case CMD_OPEN: openFile(); break;
+        case CMD_OPENPMD: openPmd(); break;
+        case CMD_SAVE: save(); break;
+        case CMD_SAVEAS: saveAs(); break;
+        case CMD_AUTOMAP: autoMap(); break;
+        default: break;
+        }
+    }
+
+    void showEditMenu(POINT pt) {
+        HMENU m = CreatePopupMenu();
+        AppendMenuA(m, MF_STRING, CMD_UNDO, "Undo\tCtrl+Z");
+        AppendMenuA(m, MF_STRING, CMD_QUANT, "Quantize Track\tQ");
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuA(m, MF_STRING, CMD_ADDTRACK, "Add Track");
+        AppendMenuA(m, MF_STRING, CMD_DELTRACK, "Delete Track");
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuA(m, MF_STRING, CMD_VELDOWN, "Velocity -8");
+        AppendMenuA(m, MF_STRING, CMD_VELUP, "Velocity +8");
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        switch (cmd) {
+        case CMD_UNDO: undoEdit(); break;
+        case CMD_QUANT: quantizeTrack(); break;
+        case CMD_ADDTRACK: addTrack(); break;
+        case CMD_DELTRACK: deleteTrack(); break;
+        case CMD_VELDOWN: editVel = std::max(1, editVel - 8); invalidate(); break;
+        case CMD_VELUP: editVel = std::min(127, editVel + 8); invalidate(); break;
+        default: break;
+        }
+    }
+
     void drawToolbar(HDC dc) {
-        fill(dc, 0, TOP_H, width, TOOL_H, PANEL);
+        int th = toolH();
+        fill(dc, 0, TOP_H, width, th, PANEL);
+        if (pmdLoaded) {
+            text(dc, 14, TOP_H + 11, "AUDIO  LOCAL OPNA", CYAN, fBold);
+            RECT r{190, TOP_H + 5, 300, TOP_H + 31};
+            button(dc, r, "IMPORT PMD");
+            buttons.push_back({r, CMD_OPENPMD, "IMPORT PMD"});
+            text(dc, 322, TOP_H + 11, "PMD mode: local waveOut, no MIDI device", DIM, fSmall);
+            fill(dc, 0, TOP_H + th - 1, width, 1, LINE);
+            return;
+        }
+
         int x = 10;
         std::string dev = "MIDI: ";
         if (!devices.empty() && midiDevice >= 0 && midiDevice < (int)devices.size()) dev += devices[midiDevice];
         else dev += "NO DEVICE";
-        RECT r{x, TOP_H + 5, x + 270, TOP_H + 31};
-        button(dc, r, dev); buttons.push_back({r, CMD_DEVICE, dev}); x += 280;
+        RECT r{x, TOP_H + 5, x + 250, TOP_H + 31};
+        button(dc, r, dev); buttons.push_back({r, CMD_DEVICE, dev}); x += 260;
+        fill(dc, x, TOP_H + 8, 1, 20, LINE); x += 10;
+
         std::string tgt = "TARGET: ";
         if (!project.tracks.empty()) {
             int i = std::max(0, std::min(selected, (int)project.tracks.size() - 1));
             int t = project.tracks[i].target;
             tgt += TARGET_NAME[(t >= 0 && t <= 10) ? t : 0];
         } else tgt += "--";
-        r = {x, TOP_H + 5, x + 130, TOP_H + 31};
-        button(dc, r, tgt); buttons.push_back({r, CMD_TARGET, tgt}); x += 140;
+        r = {x, TOP_H + 5, x + 120, TOP_H + 31};
+        button(dc, r, tgt); buttons.push_back({r, CMD_TARGET, tgt}); x += 126;
+
         std::string prog = "PROG: ";
         if (!project.tracks.empty()) {
             int pi = std::max(0, std::min(selected, (int)project.tracks.size() - 1));
             if (project.tracks[pi].program >= 0) prog += std::to_string(project.tracks[pi].program);
             else prog += "FILE";
         } else prog += "--";
-        r = {x, TOP_H + 5, x + 94, TOP_H + 31};
-        button(dc, r, prog); buttons.push_back({r, CMD_PROGRAM, prog}); x += 100;
-        r = {x, TOP_H + 5, x + 70, TOP_H + 31};
+        r = {x, TOP_H + 5, x + 90, TOP_H + 31};
+        button(dc, r, prog); buttons.push_back({r, CMD_PROGRAM, prog}); x += 96;
+
+        r = {x, TOP_H + 5, x + 60, TOP_H + 31};
         button(dc, r, "MUTE", !project.tracks.empty() && project.tracks[selected].mute);
-        buttons.push_back({r, CMD_MUTE, "MUTE"}); x += 76;
-        r = {x, TOP_H + 5, x + 70, TOP_H + 31};
+        buttons.push_back({r, CMD_MUTE, "MUTE"}); x += 66;
+        r = {x, TOP_H + 5, x + 60, TOP_H + 31};
         button(dc, r, "SOLO", !project.tracks.empty() && project.tracks[selected].solo);
-        buttons.push_back({r, CMD_SOLO, "SOLO"}); x += 76;
-        r = {x, TOP_H + 5, x + 55, TOP_H + 31};
-        button(dc, r, "BPM-"); buttons.push_back({r, CMD_BPMDOWN, "BPM-"}); x += 61;
-        r = {x, TOP_H + 5, x + 55, TOP_H + 31};
-        button(dc, r, "BPM+"); buttons.push_back({r, CMD_BPMUP, "BPM+"}); x += 61;
-        text(dc, x + 8, TOP_H + 12, "Alt+Wheel: zoom   Ctrl+Wheel: row zoom   Middle drag: pan", DIM, fSmall);
+        buttons.push_back({r, CMD_SOLO, "SOLO"}); x += 66;
+
+        fill(dc, x, TOP_H + 8, 1, 20, LINE); x += 10;
+        r = {x, TOP_H + 5, x + 44, TOP_H + 31};
+        button(dc, r, "BPM-"); buttons.push_back({r, CMD_BPMDOWN, "BPM-"}); x += 50;
+        r = {x, TOP_H + 5, x + 44, TOP_H + 31};
+        button(dc, r, "BPM+"); buttons.push_back({r, CMD_BPMUP, "BPM+"}); x += 50;
+        text(dc, x + 8, TOP_H + 13, "click BPM to type 30-300", DIMMER, fSmall);
 
         int x2 = 10;
         auto put = [&](int id, int w, const std::string& label) {
@@ -424,22 +484,16 @@ struct Host {
             buttons.push_back({rr, id, label});
             x2 += w + 6;
         };
-        put(CMD_VIEW, 104, pianoView ? "VIEW: PIANO" : "VIEW: ARRANGE");
-        std::string trk = "TRK: ";
+        put(CMD_VIEW, 112, pianoView ? "VIEW: PIANO" : "VIEW: ARRANGE");
+        std::string trk = "TRACK: ";
         if (!project.tracks.empty())
             trk += project.tracks[std::max(0, std::min(selected, (int)project.tracks.size() - 1))].name.substr(0, 12);
         else trk += "--";
-        put(CMD_TRACKSEL, 116, trk);
-        put(CMD_ADDTRACK, 58, "+TRK");
-        put(CMD_DELTRACK, 58, "-TRK");
-        put(CMD_UNDO, 58, "UNDO");
-        put(CMD_QUANT, 58, "QNT");
-        put(CMD_VELDOWN, 48, "VEL-");
-        put(CMD_VELUP, 48, "VEL+");
-        put(CMD_OPENPMD, 104, "IMPORT PMD");
-        char vb[32]; std::snprintf(vb, sizeof(vb), "V%d", editVel);
-        text(dc, x2 + 2, TOP_H + 48, vb, CYAN, fMono);
-        fill(dc, 0, TOP_H + TOOL_H - 1, width, 1, LINE);
+        put(CMD_TRACKSEL, 132, trk);
+        put(CMD_EDITMENU, 76, "EDIT");
+        char vb[32]; std::snprintf(vb, sizeof(vb), "VEL %d", editVel);
+        text(dc, x2 + 8, TOP_H + 48, vb, CYAN, fMono);
+        fill(dc, 0, TOP_H + th - 1, width, 1, LINE);
     }
 
     void drawRuler(HDC dc) {
@@ -1425,6 +1479,8 @@ struct Host {
                 case CMD_VELUP: editVel = std::min(127, editVel + 8); invalidate(); break;
                 case CMD_TRACKSEL: { POINT p{x, y}; ClientToScreen(hwnd, &p); showTrackMenu(p); } break;
                 case CMD_OPENPMD: openPmd(); break;
+                case CMD_FILE: { POINT p{x, y}; ClientToScreen(hwnd, &p); showFileMenu(p); } break;
+                case CMD_EDITMENU: { POINT p{x, y}; ClientToScreen(hwnd, &p); showEditMenu(p); } break;
                 default: break;
                 }
                 return;
