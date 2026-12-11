@@ -96,14 +96,14 @@ struct Host {
     std::string status = "IMPORT A MIDI FILE";
 
     std::atomic<bool> playing{false};
-    bool paused = false;
+    std::atomic<bool> paused{false};
     double cursorSec = 0.0;
     double playBaseSec = 0.0;
     std::chrono::steady_clock::time_point playStart;
     std::string playPath;
-    std::vector<PlayItem> playItems;
-    size_t playIndex = 0;
-    int frameTick = 0;
+    std::thread worker;
+    std::atomic<uint64_t> generation{0};
+    std::mutex midiMutex;
 
     std::mutex logMutex;
     std::deque<std::string> logs;
@@ -235,6 +235,7 @@ struct Host {
     }
 
     void sendMsg(BYTE status, BYTE d1, BYTE d2) {
+        std::lock_guard<std::mutex> lk(midiMutex);
         if (!openMidi()) return;
         DWORD msg = (DWORD)status | ((DWORD)d1 << 8) | ((DWORD)d2 << 16);
         midiOutShortMsg(midi, msg);
@@ -581,8 +582,15 @@ struct Host {
         return out;
     }
 
-    void haltPlayback() {
+    void stopWorker() {
+        generation++;
+        if (worker.joinable()) worker.detach();
+        worker = std::thread();
         playing = false;
+    }
+
+    void haltPlayback() {
+        stopWorker();
         allOff();
     }
 
@@ -611,10 +619,6 @@ struct Host {
         }
     }
 
-    void setTransportTimer(bool playingNow) {
-        SetTimer(hwnd, 1, playingNow ? 10 : 30, nullptr);
-    }
-
     void startPlay() {
         if (project.tracks.empty()) return;
         haltPlayback();
@@ -627,15 +631,34 @@ struct Host {
         { std::lock_guard<std::mutex> lk(logMutex); logs.clear(); }
         cursorSec = base;
         playBaseSec = base;
-        playItems = std::move(items);
-        playIndex = 0;
-        frameTick = 0;
-        playing = true;
         paused = false;
+        playing = true;
         playStart = std::chrono::steady_clock::now();
         playPath = project.path;
         resumeActiveNotes(base);
-        setTransportTimer(true);
+        uint64_t gen = ++generation;
+        worker = std::thread([this, items, base, gen]() {
+            size_t i = 0;
+            while (i < items.size() && gen == generation.load()) {
+                auto target = playStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(items[i].at - base));
+                while (gen == generation.load() && std::chrono::steady_clock::now() < target)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (gen != generation.load()) return;
+                int ch = items[i].target - 1;
+                if (ch >= 0 && ch < 16) {
+                    sendMsg((BYTE)((items[i].status & 0xf0) | ch), items[i].d1, items[i].d2);
+                    log(items[i].log);
+                }
+                ++i;
+            }
+            if (gen == generation.load()) {
+                cursorSec = duration();
+                paused = false;
+                playing = false;
+                PostMessageA(hwnd, WM_APP + 2, 0, 0);
+            }
+        });
         status = "PLAYING";
         invalidate();
     }
@@ -643,19 +666,19 @@ struct Host {
     void pausePlay() {
         if (!playing) return;
         cursorSec = currentSec();
-        haltPlayback();
+        stopWorker();
         paused = true;
+        allOff();
         status = "PAUSED";
-        setTransportTimer(false);
         invalidate();
     }
 
     void stopPlay() {
-        haltPlayback();
+        stopWorker();
         cursorSec = 0;
         paused = false;
+        allOff();
         status = "STOPPED";
-        setTransportTimer(false);
         invalidate();
     }
 
@@ -730,8 +753,13 @@ struct Host {
         int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
         DestroyMenu(m);
         if (cmd >= CMD_DEV_BASE && cmd < CMD_DEV_BASE + (int)devices.size()) {
+            stopWorker();
+            allOff();
             midiDevice = cmd - CMD_DEV_BASE;
-            if (midi) { midiOutClose(midi); midi = nullptr; }
+            {
+                std::lock_guard<std::mutex> lk(midiMutex);
+                if (midi) { midiOutClose(midi); midi = nullptr; }
+            }
             status = "MIDI DEVICE " + devices[midiDevice];
             invalidate();
         }
@@ -914,35 +942,12 @@ struct Host {
     void onTimer() {
         if (!playing) return;
         double sec = currentSec();
-        // UI transport is driven by the window timer; no worker thread is
-        // joined from the message loop, so pause/seek cannot deadlock.
-        while (playIndex < playItems.size() && playItems[playIndex].at <= sec + 0.004) {
-            const PlayItem& e = playItems[playIndex];
-            int ch = e.target - 1;
-            if (ch >= 0 && ch < 16) {
-                sendMsg((BYTE)((e.status & 0xf0) | ch), e.d1, e.d2);
-                log(e.log);
-            }
-            ++playIndex;
-        }
-        if (playIndex >= playItems.size() && sec >= duration() - 0.01) {
-            playing = false;
-            cursorSec = duration();
-            paused = false;
-            status = "DONE";
-            setTransportTimer(false);
-            invalidate();
-            return;
-        }
         int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
         if (px > width - 70) {
             scrollX += viewW() / 2;
             updateScroll();
         }
-        if (++frameTick >= 3) {
-            frameTick = 0;
-            invalidate();
-        }
+        invalidate();
     }
 };
 

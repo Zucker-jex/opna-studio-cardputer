@@ -18,6 +18,13 @@ cmake --build build
 
 Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 
+## Threading
+
+The MIDI scheduler and MIDI output run in a dedicated worker thread. UI drawing,
+scrolling and zooming do not run MIDI scheduling; they only publish commands and
+read a playback position snapshot. Pause/seek invalidate the old generation
+instead of joining the worker from the UI thread.
+
 ## Controls
 
 - `IMPORT MIDI` / `SAVE` / `SAVE AS`;
