@@ -381,7 +381,7 @@ static void studio_audio_task(void *arg) {
 
 extern "C" void app_main(void) {
   auto cfg = M5.config();
-  cfg.internal_spk = false;   /* custom ES8311/I2S path in phase 1 */
+  cfg.internal_spk = false;   /* custom ES8311/I2S path */
   cfg.internal_mic = false;
   M5.begin(cfg);
   M5.Display.setRotation(1);

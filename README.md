@@ -1,11 +1,11 @@
 # OPNA Studio Cardputer
 
 > **面向 M5Stack Cardputer ADV 的双屏 OPNA FM 工作站**  
-> 版本 **3.0** · 2026-11-27
+> 版本 **4.0** · 2026-12-11
 
 OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和像素视觉语言，移植到 Cardputer ADV 的独立项目。
 
-它不是一个简单的音频 demo：外屏 320×240 是主工作站，内屏 240×135 是演奏 HUD；支持 16 个 pattern、每轨音色、混音、双屏示波/FFT、SD 存档、MIDI 导出和完整键盘演奏。
+它不是一个简单的音频 demo：外屏 320×240 是主工作站，内屏 240×135 是演奏 HUD；支持 16 个 pattern、每轨音色、混音、双屏示波/FFT、SD 存档、MIDI 导出、USB MIDI 输入和完整键盘演奏。4.0 还提供 P2 配色的 Windows C++ 编曲上位机。
 
 ---
 
@@ -24,7 +24,11 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 - **PMD 播放器**（pocket-fmdsp driver）：FM6/SSG3/Rhythm；
 - **Save As**：命名保存并记录最后项目 `/sdcard/OPNA/opna.cfg`；
 - PMD 播放时 SEQ 页显示只读监视器；
-- 内置 16-pattern 曲目 **Fracture Protocol**（F# minor，132 BPM，全通道）。
+- 内置 16-pattern 曲目 **Fracture Protocol**（F# minor，132 BPM，全通道）；
+- **USB MIDI + CDC 复合设备**：标准 MIDI 输入，CDC 日志控制台；
+- **MIDI synth**：6 FM + 3 SSG + OPNA Rhythm，支持音色/通道/表情控制；
+- **MIDI 双屏**：外屏 64-bin 频谱，内屏 10 轨实时 note 流；
+- **C++ Windows 上位机**：P2 配色、DAW 编曲视图、导入/保存 MIDI、轨道映射、区段通道、实时 MUTE/SOLO/Program。
 
 当前固件构建：
 
@@ -34,9 +38,8 @@ App:    978 240 B (0xEED40)
 Merged: 1 043 776 B (0xFED40)
 ```
 
-> 原有双屏、音频、键盘、SEQ/MIX/SYS、存档和 MIDI 已在开发样机验证。
-> v3.0 新增 PMD 播放、FILES 页、Save As 和日文标题，已编译通过并做过 host 侧 PMD 样本测试，
-> 仍需在 Cardputer 上完成最终回归。
+> 双屏、音频、键盘、SEQ/MIX/SYS、SD 存档、PMD、USB MIDI 和 MIDI synth 已在开发样机验证。
+> v4.0 增加 USB MIDI 复合设备、双屏 MIDI 频谱/流、实时 MIDI 控制和 Windows C++ 上位机。
 > ADV 的 Stamp-S3 连接座没有引出耳机检测 GPIO，因此本项目**不实现软件自动检测**。
 > 耳机插入时由硬件 Q4 将 AMP_EN 拉低，自动关闭 NS4150B；MCU 始终把 AMP_EN 保持高。
 > SYS 的 `Output` 只是耳机音量预设，不控制这个硬件静音。
@@ -432,24 +435,21 @@ build\opna_studio_cardputer_merged.bin  (0x0)
 
 触发：
 
-- push tag `v3.0`、`3.0`、`v0.5.0` 或 `1.0`；
+- push tag `v4.0`、`4.0`（也兼容 `v*` / 数字标签）；
 - 手动 `workflow_dispatch`（只生成 artifact，不创建 release）。
 
-流水线使用 ESP-IDF 5.5.6 / esp32s3，执行：
+流水线做两件事：
 
-```text
-idf.py set-target esp32s3
-idf.py build
-idf.py merge-bin
-```
+- Ubuntu + ESP-IDF 5.5.6 / esp32s3 构建并合并固件；
+- Windows + MSYS2/MinGW 构建静态 `opna-studio-host-cpp-<version>.exe`。
 
 发布内容：
 
 - `opna-studio-cardputer-<version>-merged.bin`（0x0 烧录）；
-- app bin；
-- bootloader / partition table；
-- `SHA256SUMS`；
-- 包含 README/LICENSE/NOTICE 的 zip。
+- app bin、bootloader、partition table；
+- `SHA256SUMS` 和固件 zip；
+- Windows C++ 上位机 exe 与说明；
+- 固件没有变化时也会随同一次 release 发布。
 
 ---
 

@@ -18,8 +18,6 @@
 #include <vector>
 #include "midi_file.h"
 
-#pragma comment(lib, "winmm.lib")
-#pragma comment(lib, "comdlg32.lib")
 
 static const COLORREF BG      = RGB(8, 10, 18);
 static const COLORREF PANEL   = RGB(20, 26, 46);
@@ -84,10 +82,8 @@ struct Host {
     bool dragging = false;
     bool panning = false;
     POINT dragPt{};
-    int dragMode = 0;
 
     HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
-    HBRUSH backBrush = nullptr;
     HDC memDC = nullptr;
     HBITMAP memBmp = nullptr;
     int memW = 0, memH = 0;
@@ -102,7 +98,6 @@ struct Host {
     double cursorSec = 0.0;
     double playBaseSec = 0.0;
     std::chrono::steady_clock::time_point playStart;
-    std::string playPath;
     std::thread worker;
     std::atomic<uint64_t> generation{0};
     std::mutex midiMutex;
@@ -111,7 +106,6 @@ struct Host {
     std::deque<std::string> logs;
 
     std::vector<Button> buttons;
-    RECT headerTrackHit{};
     // layout
     int arrTop() const { return TOP_H + TOOL_H; }
     int trackTop() const { return arrTop() + RULER_H; }
@@ -252,7 +246,8 @@ struct Host {
     void updateScroll() {
         scrollX = std::max(0, std::min(scrollX, maxScrollX()));
         scrollY = std::max(0, std::min(scrollY, maxScrollY()));
-        SCROLLINFO si{sizeof(SCROLLINFO)};
+        SCROLLINFO si{};
+        si.cbSize = sizeof(si);
         si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
         si.nMin = 0; si.nMax = std::max(0, totalW() - 1); si.nPage = viewW(); si.nPos = scrollX;
         SetScrollInfo(hwnd, SB_HORZ, &si, TRUE);
@@ -399,7 +394,7 @@ struct Host {
             text(dc, mr.left + 8, y + 8, "M", t.mute ? BG : DIM, fSmall);
             text(dc, sr.left + 8, y + 8, "S", t.solo ? BG : DIM, fSmall);
             drawGrid(dc, y);
-            for (auto& clip : t.clips) drawClip(dc, t, clip, i, y);
+            for (auto& clip : t.clips) drawClip(dc, t, clip, y);
             if (hasRange && rangeTrack == i) {
                 int a = xAtTick(std::min(rangeStart, rangeEnd));
                 int bx = xAtTick(std::max(rangeStart, rangeEnd));
@@ -430,7 +425,7 @@ struct Host {
         }
     }
 
-    void drawClip(HDC dc, Track& t, const Clip& clip, int ti, int y) {
+    void drawClip(HDC dc, Track& t, const Clip& clip, int y) {
         std::vector<uint32_t> cuts{clip.start, clip.end};
         for (auto& o : t.overrides) {
             if (o.start > clip.start && o.start < clip.end) cuts.push_back(o.start);
@@ -649,7 +644,6 @@ struct Host {
         paused = false;
         playing = true;
         playStart = std::chrono::steady_clock::now();
-        playPath = project.path;
         resumeActiveNotes(base);
         uint64_t gen = ++generation;
         worker = std::thread([this, items, base, gen]() {
@@ -913,7 +907,6 @@ struct Host {
         if (x < HEADER_W && y >= trackTop()) {
             int i = (int)((y - trackTop() + scrollY) / rowH);
             if (i >= 0 && i < (int)project.tracks.size()) {
-                Track& t = project.tracks[i];
                 if (x >= HEADER_W - 60 && x <= HEADER_W - 42) { toggleMute(i); selectTrack(i); return; }
                 if (x >= HEADER_W - 38 && x <= HEADER_W - 20) { toggleSolo(i); selectTrack(i); return; }
                 selectTrack(i);
@@ -1044,7 +1037,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_HSCROLL: {
-        SCROLLINFO si{sizeof(si)}; si.fMask = SIF_ALL;
+        SCROLLINFO si{}; si.cbSize = sizeof(si); si.fMask = SIF_ALL;
         GetScrollInfo(hwnd, SB_HORZ, &si);
         int pos = si.nPos;
         switch (LOWORD(wp)) {
@@ -1058,7 +1051,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         h->scrollX = pos; h->updateScroll(); h->invalidate(); return 0;
     }
     case WM_VSCROLL: {
-        SCROLLINFO si{sizeof(si)}; si.fMask = SIF_ALL;
+        SCROLLINFO si{}; si.cbSize = sizeof(si); si.fMask = SIF_ALL;
         GetScrollInfo(hwnd, SB_VERT, &si);
         int pos = si.nPos;
         switch (LOWORD(wp)) {
