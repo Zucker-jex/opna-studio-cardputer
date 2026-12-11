@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 #include "midi_file.h"
+#include "local_synth.h"
 
 
 static const COLORREF BG      = RGB(8, 10, 18);
@@ -51,7 +52,7 @@ static const int STATUS_H = 22;
 enum {
     CMD_OPEN = 100, CMD_SAVE, CMD_SAVEAS, CMD_AUTOMAP, CMD_PLAY,
     CMD_PAUSE, CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_PROGRAM,
-    CMD_MUTE, CMD_SOLO,
+    CMD_MUTE, CMD_SOLO, CMD_BPMDOWN, CMD_BPMUP,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
     CMD_PROGRAM_BASE = 1300,
@@ -89,8 +90,9 @@ struct Host {
     int memW = 0, memH = 0;
 
     HMIDIOUT midi = nullptr;
-    int midiDevice = -1;
+    int midiDevice = 0;
     std::vector<std::string> devices;
+    LocalSynth localSynth;
     std::string status = "IMPORT A MIDI FILE";
 
     std::atomic<bool> playing{false};
@@ -130,11 +132,8 @@ struct Host {
 
     Host() {
         devices = listMidiDevices();
-        if (!devices.empty()) {
-            midiDevice = 0;
-            for (size_t i = 0; i < devices.size(); ++i)
-                if (devices[i].find("OPNA") != std::string::npos) { midiDevice = (int)i; break; }
-        }
+        devices.insert(devices.begin(), "LOCAL OPNA SYNTH");
+        midiDevice = 0;
     }
 
     static std::vector<std::string> listMidiDevices() {
@@ -220,17 +219,27 @@ struct Host {
     }
 
     bool openMidi() {
+        if (midiDevice == 0) {
+            if (localSynth.running()) return true;
+            if (!localSynth.start()) { status = "LOCAL AUDIO OPEN FAILED"; return false; }
+            return true;
+        }
         if (midi) return true;
         if (devices.empty()) devices = listMidiDevices();
-        if (devices.empty()) { status = "NO MIDI OUT DEVICE"; return false; }
-        if (midiDevice < 0 || midiDevice >= (int)devices.size()) midiDevice = 0;
-        if (midiOutOpen(&midi, (UINT)midiDevice, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        int dev = midiDevice - 1;
+        if (dev < 0 || dev >= (int)devices.size() - 1) dev = 0;
+        if (midiOutOpen(&midi, (UINT)dev, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
             midi = nullptr; status = "MIDI OPEN FAILED"; return false;
         }
         return true;
     }
 
     void sendMsg(BYTE status, BYTE d1, BYTE d2) {
+        if (midiDevice == 0) {
+            if (!localSynth.running() && !openMidi()) return;
+            localSynth.push(status, d1, d2);
+            return;
+        }
         std::lock_guard<std::mutex> lk(midiMutex);
         if (!openMidi()) return;
         DWORD msg = (DWORD)status | ((DWORD)d1 << 8) | ((DWORD)d2 << 16);
@@ -338,7 +347,11 @@ struct Host {
         r = {x, TOP_H + 5, x + 70, TOP_H + 31};
         button(dc, r, "SOLO", !project.tracks.empty() && project.tracks[selected].solo);
         buttons.push_back({r, CMD_SOLO, "SOLO"}); x += 76;
-        text(dc, x + 10, TOP_H + 12, "Alt+Wheel: horizontal zoom   Ctrl+Wheel: vertical zoom   Middle drag: pan", DIM, fSmall);
+        r = {x, TOP_H + 5, x + 55, TOP_H + 31};
+        button(dc, r, "BPM-"); buttons.push_back({r, CMD_BPMDOWN, "BPM-"}); x += 61;
+        r = {x, TOP_H + 5, x + 55, TOP_H + 31};
+        button(dc, r, "BPM+"); buttons.push_back({r, CMD_BPMUP, "BPM+"}); x += 61;
+        text(dc, x + 8, TOP_H + 12, "Alt+Wheel: zoom   Ctrl+Wheel: row zoom   Middle drag: pan", DIM, fSmall);
         fill(dc, 0, TOP_H + TOOL_H - 1, width, 1, LINE);
     }
 
@@ -557,6 +570,15 @@ struct Host {
         project.buildClips();
         status = "AUTO MAP";
         liveRefresh();
+    }
+
+    void setBpm(int bpm) {
+        bpm = std::max(30, std::min(300, bpm));
+        project.tempos.clear();
+        project.tempos.push_back({0, (uint32_t)(60000000.0 / bpm)});
+        status = "BPM " + std::to_string(bpm);
+        if (playing) { cursorSec = currentSec(); startPlay(); }
+        else invalidate();
     }
 
     std::vector<PlayItem> buildPlay(double baseSec) {
@@ -812,6 +834,7 @@ struct Host {
                 std::lock_guard<std::mutex> lk(midiMutex);
                 if (midi) { midiOutClose(midi); midi = nullptr; }
             }
+            localSynth.stop();
             status = "MIDI DEVICE " + devices[midiDevice];
             invalidate();
         }
@@ -898,6 +921,8 @@ struct Host {
                 case CMD_PROGRAM: { POINT p{x, y}; ClientToScreen(hwnd, &p); if (!project.tracks.empty()) showProgramMenu(p); } break;
                 case CMD_MUTE: toggleMute(selected); break;
                 case CMD_SOLO: toggleSolo(selected); break;
+                case CMD_BPMDOWN: setBpm((int)(project.bpm() + 0.5) - 1); break;
+                case CMD_BPMUP: setBpm((int)(project.bpm() + 0.5) + 1); break;
                 default: break;
                 }
                 return;
@@ -1069,6 +1094,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         h->stopPlay();
         if (h->midi) { midiOutClose(h->midi); h->midi = nullptr; }
+        h->localSynth.stop();
         if (h->memBmp) { DeleteObject(h->memBmp); h->memBmp = nullptr; }
         if (h->memDC) { DeleteDC(h->memDC); h->memDC = nullptr; }
         timeEndPeriod(1);

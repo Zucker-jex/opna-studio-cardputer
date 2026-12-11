@@ -18,6 +18,16 @@ cmake --build build
 
 Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 
+## Local OPNA synth
+
+The default MIDI device is `LOCAL OPNA SYNTH`. It links the same OPNA core,
+patches (`components/studio/patches.c`), note tables and rhythm samples used by
+the firmware, renders at 55 466 Hz and resamples to 48 kHz through `waveOut`.
+No USB MIDI device is required for preview or composition playback.
+
+BPM is adjusted with `BPM-` / `BPM+`; changes restart the scheduler at the
+current playhead and are written into the MIDI tempo track on save.
+
 ## Threading
 
 The MIDI scheduler and MIDI output run in a dedicated worker thread. UI drawing,
@@ -44,6 +54,7 @@ from the toolbar / context menu; the override is written by SAVE/SAVE AS.
 - `Ctrl + wheel`: vertical zoom;
 - middle-drag: pan the arrangement;
 - `PLAY` / `PAUSE` / `STOP` / `ALL OFF`;
+- `BPM-` / `BPM+` adjust the project tempo and restart playback at the current position;
 - click the time ruler to seek; while playing it continues from the new point,
   while paused/stopped it only moves the playhead (press Space/PLAY to start);
 - `Space`: play/pause;

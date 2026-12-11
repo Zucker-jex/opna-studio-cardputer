@@ -29,7 +29,7 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 - **MIDI synth**：6 FM + 3 SSG + OPNA Rhythm，支持音色/通道/表情控制；
 - **MIDI 双屏**：外屏 64-bin 频谱，内屏 10 轨实时 note 流；
 - **MIDI 退出**：断开 USB 自动返回；长按 ESC 手动返回；下一次 MIDI 数据重新进入；
-- **C++ Windows 上位机**：P2 配色、DAW 编曲视图、导入/保存 MIDI、轨道映射、区段通道、实时 MUTE/SOLO/Program；
+- **C++ Windows 上位机**：P2 配色、DAW 编曲视图、导入/保存 MIDI、轨道映射、区段通道、实时 MUTE/SOLO/Program、本地 OPNA 音源预览；
 - **Type-0 MIDI 自动拆分**：开发板导出的单轨多通道文件按 CH1–CH10 拆成独立轨道，再保存为 Type-1。
 
 当前固件构建：
