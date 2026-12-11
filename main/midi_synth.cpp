@@ -78,11 +78,11 @@ static void fm_freq(int ch, int note) {
   opna_writereg(&S.opna, 0xA0u + b + c, fnum & 0xff);
 }
 
-static void fm_note_on(int ch, int note, int vel) {
+static void fm_note_on(int ch, int note, int vel, int patch) {
   fm_key(ch, 0);
-  fm_patch_write(ch, S.patch[ch]);
+  fm_patch_write(ch, patch);
   fm_freq(ch, note);
-  const struct st_patch *p = &st_patches[S.patch[ch] % ST_PATCHES];
+  const struct st_patch *p = &st_patches[patch % ST_PATCHES];
   int att = (127 - vel) * 48 / 127;
   unsigned b = ch >= 3 ? 0x100u : 0u, c = (unsigned)ch % 3u;
   for (int s = 0; s < 4; s++) {
@@ -149,7 +149,7 @@ static void note_on(uint8_t ch, uint8_t note, uint8_t vel) {
   if (ch >= 6) use_ssg = 1;
   if (!use_ssg) {
     v = alloc_voice(S.fm, 6);
-    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = S.patch[ch]; fm_note_on((int)(v - S.fm), note, vel); }
+    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = S.patch[ch]; fm_note_on((int)(v - S.fm), note, vel, S.patch[ch]); }
   }
   if (!v) {
     v = alloc_voice(S.ssg, 3);
@@ -204,6 +204,7 @@ static void handle(const struct MidiEvent &e) {
 void midi_synth_init(void) {
   memset(&S, 0, sizeof(S));
   opna_reset(&S.opna);
+  opna_writereg(&S.opna, 0x07, 0x38);  /* SSG A/B/C tone on, noise off */
   for (int i = 0; i < 16; i++) S.patch[i] = (uint8_t)(i % ST_PATCHES);
   s_q = xQueueCreate(128, sizeof(struct MidiEvent));
 }
@@ -217,6 +218,7 @@ void midi_synth_event(uint8_t status, uint8_t d1, uint8_t d2) {
     studio_play(0);
     pmd_audio_stop();
     opna_reset(&S.opna);
+    opna_writereg(&S.opna, 0x07, 0x38);
     S.active = 1;
     studio_unlock();
   }

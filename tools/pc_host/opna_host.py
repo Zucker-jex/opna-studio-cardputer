@@ -68,7 +68,12 @@ class HostApp:
         ttk.Label(ctl, text="Velocity").pack(side="left")
         self.velocity = tk.IntVar(value=100)
         ttk.Spinbox(ctl, from_=1, to=127, width=5, textvariable=self.velocity).pack(side="left", padx=4)
-        ttk.Button(ctl, text="Test C4", command=lambda: self.test_note(60)).pack(side="left", padx=8)
+        ttk.Label(ctl, text="Patch").pack(side="left")
+        self.program = tk.IntVar(value=1)
+        ttk.Spinbox(ctl, from_=1, to=8, width=4, textvariable=self.program).pack(side="left", padx=4)
+        ttk.Button(ctl, text="Send program", command=self.send_program).pack(side="left", padx=4)
+        ttk.Button(ctl, text="Test C4", command=lambda: self.test_note(60)).pack(side="left", padx=4)
+        ttk.Button(ctl, text="Test BD", command=self.test_drum).pack(side="left", padx=4)
         ttk.Button(ctl, text="All notes off", command=self.all_notes_off).pack(side="left")
 
         body = ttk.PanedWindow(root, orient=tk.HORIZONTAL)
@@ -158,13 +163,26 @@ class HostApp:
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
-    def send_note(self, note: int, on: bool):
+    def send_note(self, note: int, on: bool, channel=None):
         if not self.midi_out:
             return
-        ch = max(0, min(15, self.channel.get() - 1))
+        ch = self.channel.get() - 1 if channel is None else channel
+        ch = max(0, min(15, ch))
         vel = max(1, min(127, self.velocity.get())) if on else 0
         self.midi_out.send(mido.Message("note_on" if on else "note_off",
                                         note=note, velocity=vel, channel=ch))
+
+    def send_program(self):
+        if not self.midi_out:
+            return
+        ch = max(0, min(15, self.channel.get() - 1))
+        prog = max(0, min(7, self.program.get() - 1))
+        self.midi_out.send(mido.Message("program_change", program=prog, channel=ch))
+
+    def test_drum(self):
+        # GM Bass Drum on channel 10 (zero-based 9)
+        self.send_note(36, True, 9)
+        self.root.after(150, lambda: self.send_note(36, False, 9))
 
     def test_note(self, note: int):
         self.send_note(note, True)

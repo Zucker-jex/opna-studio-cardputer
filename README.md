@@ -181,6 +181,7 @@ PC 会看到两个接口。当前固件：
 - 6 个 FM + 3 个 SSG 动态分配，MIDI Channel 10 走 OPNA Rhythm 鼓；
 - CC64 Sustain、CC120/123 All Sound/Notes Off；
 - Program Change 选择现有 8 个 OPNA patch；
+- PC 上位机增加 Send program / Test BD；
 - 日志不再走 USB Serial/JTAG，而走 CDC。
 
 因为 UART 43/44 没有引出，调试/烧录注意：
