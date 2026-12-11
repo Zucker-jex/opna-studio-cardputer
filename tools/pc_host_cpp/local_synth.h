@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 
 /* Local OPNA preview: firmware patches + OPNA core + waveOut. */
@@ -21,6 +22,9 @@ public:
     bool pmdLoaded() const;
     std::string pmdTitle() const;
     void pmdLevels(uint8_t out[22]) const;
+    using RegSink = std::function<void(uint8_t addr, uint8_t data)>;
+    void setPmdRegSink(RegSink sink);
+    void setPmdMute(bool mute);
 
 private:
     struct Impl;

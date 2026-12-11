@@ -59,6 +59,12 @@ struct LocalSynth::Impl {
     mutable std::mutex pmdMutex;
     std::vector<uint8_t> pmdFile;
     std::string pmdTitle;
+    LocalSynth::RegSink regSink;
+    std::atomic<bool> pmdMute{false};
+    static void reg_tramp(void* u, unsigned addr, unsigned data) {
+        auto* self = static_cast<Impl*>(u);
+        if (self->regSink) self->regSink((uint8_t)addr, (uint8_t)data);
+    }
 
     void write(uint32_t reg, uint32_t val) { opna_writereg(&chip, reg, val); }
 
@@ -187,7 +193,10 @@ struct LocalSynth::Impl {
         if (pmdPlaying) {
             std::lock_guard<std::mutex> lk(pmdMutex);
             if (pmdPaused || !pmd) memset(buf, 0, (size_t)frames * 2 * sizeof(int16_t));
-            else pfm_player_render(pmd, buf, (size_t)frames);
+            else {
+                pfm_player_render(pmd, buf, (size_t)frames);
+                if (pmdMute) memset(buf, 0, (size_t)frames * 2 * sizeof(int16_t));
+            }
         } else {
             drain();
             opna_mix(&chip, buf, (unsigned)frames);
@@ -269,6 +278,7 @@ struct LocalSynth::Impl {
             err = "NOT A PMD FILE";
             return false;
         }
+        pfm_player_set_reg_callback(p, &Impl::reg_tramp, this);
         pmd = p;
         pmdReady = true;
         const char* t = pfm_player_get_title(p);
@@ -297,6 +307,7 @@ struct LocalSynth::Impl {
         if (!pmdReady || !pmd) return false;
         pfm_player_init(pmd);
         if (!pfm_player_load(pmd, pmdFile.data(), pmdFile.size())) return false;
+        pfm_player_set_reg_callback(pmd, &Impl::reg_tramp, this);
         pmdPlaying = true;
         pmdPaused = false;
         if (!start()) { pmdPlaying = false; return false; }
@@ -372,6 +383,8 @@ void LocalSynth::pausePmd(bool p) { impl->pausePmd(p); }
 void LocalSynth::stopPmd() { impl->stopPmd(); }
 bool LocalSynth::pmdLoaded() const { return impl->pmdReady; }
 std::string LocalSynth::pmdTitle() const { return impl->pmdTitle; }
+void LocalSynth::setPmdRegSink(RegSink sink) { impl->regSink = std::move(sink); }
+void LocalSynth::setPmdMute(bool mute) { impl->pmdMute = mute; }
 void LocalSynth::pmdLevels(uint8_t out[22]) const {
     for (int i = 0; i < 22; ++i) out[i] = 0;
     if (!impl->pmdReady || !impl->pmd) return;

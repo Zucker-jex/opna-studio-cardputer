@@ -5,7 +5,7 @@ enable_language(RC)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(opna_studio_host_cpp WIN32
-  main.cpp midi_file.cpp local_synth.cpp
+  main.cpp midi_file.cpp local_synth.cpp board_link.cpp
   ../../components/opna_core/src/opna.c
   ../../components/opna_core/src/opna_fm.c
   ../../components/opna_core/src/opna_ssg.c

@@ -40,6 +40,7 @@
 #include "pmd_audio.h"
 #include "usb_composite.h"
 #include "midi_synth.h"
+#include "remote_opna.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "opna-cardputer";
@@ -292,8 +293,11 @@ static void studio_audio_task(void *arg) {
     studio_lock();
     bool midi = midi_synth_active();
     bool pmd = pmd_audio_active();
+    bool remote = remote_opna_active();
     bool idle = false;
-    if (midi) {
+    if (remote) {
+      remote_opna_render(native, 1024);
+    } else if (midi) {
       midi_synth_process();
       midi_synth_render(native, 1024);
       studio_set_analysis(2);
@@ -320,7 +324,7 @@ static void studio_audio_task(void *arg) {
                (int)g_hp_att);
     }
     if (used > 18460u) g_underruns = g_underruns + 1;
-    if (!midi && !pmd && idle) memset(native, 0, sizeof(native));
+    if (!midi && !pmd && !remote && idle) memset(native, 0, sizeof(native));
     src[0] = last_l;
     src[1] = last_r;
     memcpy(src + 2, native, sizeof(native));

@@ -18,6 +18,14 @@ cmake --build build
 
 Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 
+## Scheme B: register stream
+
+In PMD mode, `OUTPUT: LOCAL` can be changed to a board COM port. The host then
+keeps rendering the PMD driver silently, captures every OPNA register write and
+sends binary frames over USB CDC. The firmware's `remote_opna` applies the
+registers to its own OPNA and renders them to I2S. `STOP` / pause / panic send
+the matching control frames.
+
 ## PMD playback
 
 `IMPORT PMD` (or a `.M` / `.PMD` command-line argument) loads a PMD song into

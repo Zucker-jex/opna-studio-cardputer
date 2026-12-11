@@ -11,6 +11,7 @@
 #include "class/cdc/cdc_device.h"
 #include "class/midi/midi_device.h"
 #include "midi_synth.h"
+#include "remote_opna.h"
 
 static const char *TAG = "usb";
 
@@ -135,6 +136,48 @@ static void midi_task(void *) {
   }
 }
 
+/* Binary host-register stream over CDC:
+   A5 5A type len payload xor(type,len,payload). */
+static void remote_task(void *) {
+  enum { M0, M1, T, L, P, C };
+  int st = M0;
+  uint8_t type = 0, len = 0, pos = 0, sum = 0;
+  uint8_t payload[64];
+  for (;;) {
+    while (tud_cdc_available()) {
+      uint8_t c = 0;
+      if (!tud_cdc_read(&c, 1)) break;
+      switch (st) {
+      case M0: if (c == 0xA5) st = M1; break;
+      case M1:
+        if (c == 0x5A) st = T;
+        else st = (c == 0xA5) ? M1 : M0;
+        break;
+      case T: type = c; sum = c; st = L; break;
+      case L:
+        len = c;
+        if (len > sizeof(payload)) { st = M0; break; }
+        sum ^= c; pos = 0; st = len ? P : C;
+        break;
+      case P:
+        payload[pos++] = c; sum ^= c;
+        if (pos >= len) st = C;
+        break;
+      case C:
+        if (c == sum) {
+          if (type == 1) remote_opna_start();
+          else if (type == 2) remote_opna_stop();
+          else if (type == 3 && len == 2) remote_opna_reg(payload[0], payload[1]);
+          else if (type == 4) remote_opna_panic();
+        }
+        st = M0;
+        break;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(1));
+  }
+}
+
 void usb_composite_init(void) {
   esp_log_set_vprintf(usb_log_vprintf);
   ESP_LOGI(TAG, "TinyUSB composite init");
@@ -146,7 +189,8 @@ void usb_composite_init(void) {
   ESP_ERROR_CHECK(tinyusb_driver_install(&cfg));
   xTaskCreate(log_task, "usb_log", 4096, nullptr, 2, nullptr);
   xTaskCreate(midi_task, "usb_midi", 4096, nullptr, 4, nullptr);
-  ESP_LOGI(TAG, "USB composite: MIDI + CDC");
+  xTaskCreate(remote_task, "usb_remote", 4096, nullptr, 5, nullptr);
+  ESP_LOGI(TAG, "USB composite: MIDI + CDC + remote OPNA");
 }
 
 int usb_midi_connected(void) { return tud_mounted() ? 1 : 0; }

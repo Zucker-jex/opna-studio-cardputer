@@ -21,6 +21,8 @@ struct pfm_player {
   struct ppz8 ppz8;
   struct fmdriver_work work;
   struct driver_pmd pmd;
+  pfm_reg_cb_t reg_cb;
+  void *reg_user;
 };
 
 size_t pfm_player_sizeof(void) { return sizeof(struct pfm_player); }
@@ -33,6 +35,8 @@ static uint8_t g_rhythm_hit;
 static void cb_writereg(struct fmdriver_work *w, unsigned addr, unsigned data) {
   if (addr == 0x10 && (data & 0x7f)) g_rhythm_hit = 1;
   opna_timer_writereg((struct opna_timer *)w->opna, addr, data);
+  if (g_player_instance.reg_cb)
+    g_player_instance.reg_cb(g_player_instance.reg_user, addr, data);
 }
 static unsigned cb_readreg(struct fmdriver_work *w, unsigned addr) {
   struct opna_timer *t = (struct opna_timer *)w->opna;
@@ -77,6 +81,11 @@ bool pfm_player_load(pfm_player *p, const uint8_t *file, size_t len) {
 
 void pfm_player_set_drumrom(pfm_player *p, const uint8_t *rom8k) {
   opna_drum_set_rom(&p->opna.drum, rom8k);
+}
+
+void pfm_player_set_reg_callback(pfm_player *p, pfm_reg_cb_t cb, void *user) {
+  p->reg_cb = cb;
+  p->reg_user = user;
 }
 
 PFM_HOT void pfm_player_render(pfm_player *p, int16_t *buf, size_t frames) {

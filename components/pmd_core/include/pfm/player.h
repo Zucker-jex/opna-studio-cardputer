@@ -18,6 +18,10 @@ extern "C" {
 
 typedef struct pfm_player pfm_player;
 
+/* Optional register tap. Called synchronously from the render thread for every
+   OPNA register write (including timer writes). Keep the callback short. */
+typedef void (*pfm_reg_cb_t)(void *user, unsigned addr, unsigned data);
+
 /* Storage size / alignment for a player instance. */
 size_t pfm_player_sizeof(void);
 size_t pfm_player_alignof(void);
@@ -34,6 +38,7 @@ bool pfm_player_load(pfm_player *p, const uint8_t *file, size_t len);
 
 /* Optional: supply the 8kB YM2608 rhythm ROM to make drums audible. */
 void pfm_player_set_drumrom(pfm_player *p, const uint8_t *rom8k);
+void pfm_player_set_reg_callback(pfm_player *p, pfm_reg_cb_t cb, void *user);
 
 /* Render `frames` interleaved-stereo int16 frames. */
 void pfm_player_render(pfm_player *p, int16_t *buf, size_t frames);

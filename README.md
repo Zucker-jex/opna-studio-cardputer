@@ -31,14 +31,15 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 - **DRM 鼓组**：46 个 GM 打击乐音符映射到 6 个 OPNA 硬件鼓声部，钢琴卷按声部着色高亮；
 - **MIDI 退出**：断开 USB 自动返回；长按 ESC 手动返回；下一次 MIDI 数据重新进入；
 - **C++ Windows 上位机**：P2 配色、DAW 编曲视图、导入/保存 MIDI、轨道映射、区段通道、实时 MUTE/SOLO/Program、本地 OPNA 音源预览、PMD 直接播放；
+- **方案 B 寄存器流**：上位机 PMD 驱动把 OPNA 寄存器经 USB CDC 发给开发板，由开发板 OPNA 直接发声；
 - **Type-0 MIDI 自动拆分**：开发板导出的单轨多通道文件按 CH1–CH10 拆成独立轨道，再保存为 Type-1。
 
 当前固件构建：
 
 ```text
 ESP-IDF 5.5.6 / esp32s3
-App:    978 640 B (0xEEED0)
-Merged: 1 044 176 B (0xFEEF0)
+App:    979 616 B (0xEF2A0)
+Merged: 1 045 152 B (0xFF2A0)
 ```
 
 > 双屏、音频、键盘、SEQ/MIX/SYS、SD 存档、PMD、USB MIDI 和 MIDI synth 已在开发样机验证。

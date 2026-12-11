@@ -19,6 +19,7 @@
 #include "midi_file.h"
 #include "local_synth.h"
 #include "drum_map.h"
+#include "board_link.h"
 
 
 static const COLORREF BG      = RGB(8, 10, 18);
@@ -56,7 +57,7 @@ enum {
     CMD_MUTE, CMD_SOLO, CMD_BPMDOWN, CMD_BPMUP,
     CMD_VIEW = 1400, CMD_ADDTRACK, CMD_DELTRACK, CMD_UNDO, CMD_QUANT,
     CMD_VELDOWN, CMD_VELUP, CMD_TRACKSEL, CMD_OPENPMD,
-    CMD_FILE, CMD_EDITMENU,
+    CMD_FILE, CMD_EDITMENU, CMD_BOARDMENU,
     CMD_TRACKPICK_BASE = 1500,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
@@ -114,6 +115,8 @@ struct Host {
     int previewCh = -1;
     bool pmdLoaded = false;
     std::string pmdPath, pmdTitle;
+    BoardLink board;
+    bool boardMode = false;
     std::wstring pmdTitleW, pmdPathW;
     int pmdPeak[22]{};
     double pmdAccum = 0.0;
@@ -381,6 +384,45 @@ struct Host {
         fill(dc, 0, TOP_H - 2, width, 2, GOLD);
     }
 
+    void showBoardMenu(POINT pt) {
+        HMENU m = CreatePopupMenu();
+        AppendMenuA(m, MF_STRING | (!boardMode ? MF_CHECKED : 0), CMD_BOARDMENU, "LOCAL OPNA");
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        for (int i = 1; i <= 32; ++i) {
+            char name[16]; std::snprintf(name, sizeof(name), "COM%d", i);
+            AppendMenuA(m, MF_STRING | (boardMode && board.portName() == name ? MF_CHECKED : 0),
+                        CMD_BOARDMENU + i, name);
+        }
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (cmd == 0) return;
+        stopPlay();
+        if (cmd == CMD_BOARDMENU) {
+            board.close();
+            boardMode = false;
+            localSynth.setPmdRegSink(nullptr);
+            localSynth.setPmdMute(false);
+            status = "OUTPUT LOCAL OPNA";
+            invalidate();
+            return;
+        }
+        int port = cmd - CMD_BOARDMENU;
+        char name[16]; std::snprintf(name, sizeof(name), "COM%d", port);
+        if (!board.open(name)) {
+            char msg[128]; std::snprintf(msg, sizeof(msg), "Cannot open %s", name);
+            MessageBoxA(hwnd, msg, "Board output", MB_ICONERROR);
+            boardMode = false;
+            localSynth.setPmdRegSink(nullptr);
+            localSynth.setPmdMute(false);
+            return;
+        }
+        boardMode = true;
+        localSynth.setPmdRegSink([this](uint8_t a, uint8_t d) { if (boardMode) board.reg(a, d); });
+        localSynth.setPmdMute(true);
+        status = std::string("OUTPUT BOARD ") + name;
+        invalidate();
+    }
+
     void showFileMenu(POINT pt) {
         HMENU m = CreatePopupMenu();
         AppendMenuA(m, MF_STRING, CMD_OPEN, "Import MIDI...");
@@ -428,11 +470,16 @@ struct Host {
         int th = toolH();
         fill(dc, 0, TOP_H, width, th, PANEL);
         if (pmdLoaded) {
-            text(dc, 14, TOP_H + 11, "AUDIO  LOCAL OPNA", CYAN, fBold);
-            RECT r{190, TOP_H + 5, 300, TOP_H + 31};
+            std::string out = boardMode ? ("OUTPUT: " + board.portName()) : "OUTPUT: LOCAL";
+            RECT r{10, TOP_H + 5, 220, TOP_H + 31};
+            button(dc, r, out);
+            buttons.push_back({r, CMD_BOARDMENU, out});
+            r = {230, TOP_H + 5, 340, TOP_H + 31};
             button(dc, r, "IMPORT PMD");
             buttons.push_back({r, CMD_OPENPMD, "IMPORT PMD"});
-            text(dc, 322, TOP_H + 11, "PMD mode: local waveOut, no MIDI device", DIM, fSmall);
+            text(dc, 360, TOP_H + 11,
+                 boardMode ? "register stream to board, local audio muted"
+                           : "PMD mode: local waveOut, no MIDI device", DIM, fSmall);
             fill(dc, 0, TOP_H + th - 1, width, 1, LINE);
             return;
         }
@@ -1011,7 +1058,12 @@ struct Host {
     void startPlay() {
         if (pmdLoaded) {
             bool resume = paused;
+            if (boardMode) {
+                if (!board.isOpen()) { status = "BOARD COM CLOSED"; invalidate(); return; }
+                if (!resume) board.start();
+            }
             bool ok = resume ? localSynth.startPmd() : localSynth.restartPmd();
+            if (!ok && boardMode) board.stop();
             if (!ok) { status = "PMD AUDIO OPEN FAILED"; invalidate(); return; }
             playStart = std::chrono::steady_clock::now();
             pmdStart = playStart;
@@ -1069,6 +1121,7 @@ struct Host {
         if (pmdLoaded) {
             pmdAccum += std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - pmdStart).count();
+            if (boardMode) board.panic();
             localSynth.pausePmd(true);
             playing = false;
             paused = true;
@@ -1087,6 +1140,7 @@ struct Host {
 
     void stopPlay() {
         if (pmdLoaded) {
+            if (boardMode) board.stop();
             localSynth.stopPmd();
             playing = false;
             paused = false;
@@ -1481,6 +1535,7 @@ struct Host {
                 case CMD_OPENPMD: openPmd(); break;
                 case CMD_FILE: { POINT p{x, y}; ClientToScreen(hwnd, &p); showFileMenu(p); } break;
                 case CMD_EDITMENU: { POINT p{x, y}; ClientToScreen(hwnd, &p); showEditMenu(p); } break;
+                case CMD_BOARDMENU: { POINT p{x, y}; ClientToScreen(hwnd, &p); showBoardMenu(p); } break;
                 default: break;
                 }
                 return;
@@ -1726,6 +1781,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         h->stopPlay();
         if (h->midi) { midiOutClose(h->midi); h->midi = nullptr; }
+        h->board.close();
         h->localSynth.unloadPmd();
         h->localSynth.stop();
         if (h->memBmp) { DeleteObject(h->memBmp); h->memBmp = nullptr; }
