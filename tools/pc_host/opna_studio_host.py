@@ -691,34 +691,40 @@ class App:
                                            fill=BG if i % 2 == 0 else "#0B0E18", outline="")
             self.timeline.create_line(0, y + self.ROW_H - 1, w, y + self.ROW_H - 1, fill=LINE)
             self.draw_grid(y)
-            if t.clips:
-                for (s, e, notes) in t.clips:
-                    x1 = self.p.sec(s) * self.PPS + 8
-                    x2 = max(x1 + 3, self.p.sec(e) * self.PPS + 8)
+            for (s, e, notes) in t.clips:
+                # Split the clip at override boundaries. Each part is drawn in
+                # the target colour itself, not as a translucent overlay.
+                cuts = {s, e}
+                for a, b, _target in t.overrides:
+                    if s < a < e:
+                        cuts.add(a)
+                    if s < b < e:
+                        cuts.add(b)
+                cuts = sorted(cuts)
+                for ci in range(len(cuts) - 1):
+                    a, b = cuts[ci], cuts[ci + 1]
+                    if b <= a:
+                        continue
+                    mid = (a + b) // 2
+                    tgt = self.p.target_at(t, mid)
+                    oc = target_color(tgt)
+                    x1 = self.p.sec(a) * self.PPS + 8
+                    x2 = max(x1 + 3, self.p.sec(b) * self.PPS + 8)
                     self.timeline.create_rectangle(x1, y + 6, x2, y + self.ROW_H - 6,
-                                                   fill=col, outline=TEXT)
-                    # mini note pattern
-                    if notes:
-                        lo = min(n[2] for n in notes)
-                        hi = max(n[2] for n in notes)
+                                                   fill=oc, outline=TEXT)
+                    part = [n for n in notes if n[0] < b and n[1] > a]
+                    if part:
+                        lo = min(n[2] for n in part)
+                        hi = max(n[2] for n in part)
                         span = max(1, hi - lo)
-                        for ns, ne, n in notes[:240]:
-                            nx1 = self.p.sec(ns) * self.PPS + 8
-                            nx2 = max(nx1 + 1, self.p.sec(ne) * self.PPS + 8)
+                        for ns, ne, n in part[:240]:
+                            nx1 = self.p.sec(max(ns, a)) * self.PPS + 8
+                            nx2 = max(nx1 + 1, self.p.sec(min(ne, b)) * self.PPS + 8)
                             ny = y + self.ROW_H - 9 - int((n - lo) * (self.ROW_H - 18) / span)
                             self.timeline.create_line(nx1, ny, nx2, ny, fill=TEXT)
-                    self.timeline.create_text(x1 + 4, y + 7, text=T2L.get(t.target, "OFF"),
+                    self.timeline.create_text(x1 + 4, y + 7,
+                                              text=T2L.get(tgt, "OFF"),
                                               fill=BG, anchor="nw", font=("Consolas", 8))
-            for (s0, e0, target) in t.overrides:
-                x1 = self.p.sec(s0) * self.PPS + 8
-                x2 = self.p.sec(e0) * self.PPS + 8
-                oc = target_color(target)
-                self.timeline.create_rectangle(x1, y + 4, x2, y + self.ROW_H - 4,
-                                               fill=oc, stipple="gray25",
-                                               outline=oc, width=1, dash=(3, 2))
-                self.timeline.create_text(max(x1 + 2, 6), y + self.ROW_H - 13,
-                                          text=T2L.get(target, "OFF"), fill=WHITE,
-                                          anchor="sw", font=("Consolas", 7))
             if i == self.selected:
                 self.timeline.create_rectangle(0, y, w, y + self.ROW_H,
                                                outline=GOLD, width=1)

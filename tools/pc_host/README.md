@@ -31,7 +31,8 @@ OFF   FM1 FM2 FM3 FM4 FM5 FM6   SSG1 SSG2 SSG3   DRM
    - drag on the timeline to select a tick range, or
    - right-click a clip to select the whole clip,
    - choose `RANGE ... -> FM1..DRM` from the context menu.
-   Segment overrides are shown as cyan dashed boxes and labelled with their
+   The clip is split at the override boundaries and each part is drawn
+   directly in the target colour (no translucent overlay), labelled with its
    target.
 8. Right-click a track header for a whole-track target menu, MUTE/SOLO, or
    `SAVE AS...`.
