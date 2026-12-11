@@ -210,6 +210,7 @@ tools/pc_host/requirements.txt
 cd tools/pc_host
 python -m pip install -r requirements.txt
 python opna_studio_host.py
+python test_host.py      # 无界面模型测试
 ```
 
 ### 配色文件

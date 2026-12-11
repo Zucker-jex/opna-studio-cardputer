@@ -170,12 +170,16 @@ class App:
     def apply(self):
         t=self.selected()
         if not t: return
+        keep=str(self.p.tracks.index(t))
         t.target=L2T.get(self.target.get(),0); t.mute=self.mute.get(); t.solo=self.solo.get()
-        self.fill(); self.status.set(f"MAP Track {t.index} -> {self.target.get()}")
+        self.fill()
+        if self.tree.exists(keep):
+            self.tree.selection_set(keep); self.tree.focus(keep); self.select()
+        self.status.set(f"MAP Track {t.index} -> {self.target.get()}")
     def auto(self):
         if self.p: self.p.auto(); self.fill(); self.status.set("AUTO MAP")
     def alloff(self):
-        if not self.out: self.connect()
+        if not self.out: return
         if self.out:
             for ch in range(16):
                 try:

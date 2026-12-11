@@ -46,3 +46,11 @@ mido
 python-rtmidi
 pyserial
 ```
+
+## Model test
+
+```bash
+python test_host.py
+```
+
+Checks import, auto mapping, overflow-to-OFF, remap channel rewrite, and solo.
