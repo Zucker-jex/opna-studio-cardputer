@@ -244,8 +244,6 @@ struct Host {
         si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
         si.nMin = 0; si.nMax = std::max(0, totalH() - 1); si.nPage = viewH(); si.nPos = scrollY;
         SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
-        ShowScrollBar(hwnd, SB_HORZ, TRUE);
-        ShowScrollBar(hwnd, SB_VERT, TRUE);
     }
 
     uint32_t tickAtX(int mx) const {
@@ -266,7 +264,6 @@ struct Host {
         drawToolbar(dc);
         drawArrangement(dc);
         drawStream(dc);
-        updateScroll();
     }
 
     void drawTop(HDC dc) {
@@ -805,13 +802,12 @@ struct Host {
     void onMiddleUp() { panning = false; ReleaseCapture(); }
 
     void onTimer() {
-        if (playing && hasRange == false) {
-            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count();
-            int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
-            if (px > width - 70) {
-                scrollX += viewW() / 2;
-                updateScroll();
-            }
+        if (!playing) return;
+        double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count();
+        int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
+        if (px > width - 70) {
+            scrollX += viewW() / 2;
+            updateScroll();
         }
         invalidate();
     }

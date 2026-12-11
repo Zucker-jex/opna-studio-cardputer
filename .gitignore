@@ -11,3 +11,5 @@ __pycache__/
 tools/pc_host_cpp/*.exe
 tools/pc_host_cpp/core_test_out.mid
 tools/pc_host_cpp/build/
+
+tools/pc_host_cpp/*.o
