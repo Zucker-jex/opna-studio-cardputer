@@ -24,7 +24,9 @@ In PMD mode, `OUTPUT: LOCAL` can be changed to a board COM port. The host then
 keeps rendering the PMD driver silently, captures every OPNA register write and
 sends binary frames over USB CDC. The firmware's `remote_opna` applies the
 registers to its own OPNA and renders them to I2S. `STOP` / pause / panic send
-the matching control frames.
+the matching control frames. The PMD panel also shows the outgoing register log
+(`REGISTER OUT`), and the board displays a 64-bin spectrum plus its received
+register stream.
 
 ## PMD playback
 

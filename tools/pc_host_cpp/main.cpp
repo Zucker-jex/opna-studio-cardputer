@@ -117,6 +117,8 @@ struct Host {
     std::string pmdPath, pmdTitle;
     BoardLink board;
     bool boardMode = false;
+    std::mutex regLogMutex;
+    std::deque<std::string> regLog;
     std::wstring pmdTitleW, pmdPathW;
     int pmdPeak[22]{};
     double pmdAccum = 0.0;
@@ -384,6 +386,15 @@ struct Host {
         fill(dc, 0, TOP_H - 2, width, 2, GOLD);
     }
 
+    void addRegLog(uint32_t frame, uint8_t addr, uint8_t data) {
+        char b[64];
+        std::snprintf(b, sizeof(b), "F%08u  A%02X  D%02X",
+                      (unsigned)frame, addr, data);
+        std::lock_guard<std::mutex> lk(regLogMutex);
+        regLog.push_back(b);
+        while (regLog.size() > 40) regLog.pop_front();
+    }
+
     void showBoardMenu(POINT pt) {
         HMENU m = CreatePopupMenu();
         AppendMenuA(m, MF_STRING | (!boardMode ? MF_CHECKED : 0), CMD_BOARDMENU, "LOCAL OPNA");
@@ -417,7 +428,9 @@ struct Host {
             return;
         }
         boardMode = true;
-        localSynth.setPmdRegSink([this](uint8_t a, uint8_t d) { if (boardMode) board.reg(a, d); });
+        localSynth.setPmdRegSink([this](uint8_t a, uint8_t d, uint32_t f) {
+            if (boardMode) { board.reg(a, d, f); addRegLog(f, a, d); }
+        });
         localSynth.setPmdMute(true);
         status = std::string("OUTPUT BOARD ") + name;
         invalidate();
@@ -704,9 +717,9 @@ struct Host {
         const int n = 22;
         static const char* const names[n] = {
             "FM1","FM2","FM3","FM4","FM5","FM6",
-            "SSG1","SSG2","SSG3","ADPCM","RHY",
-            "FM3B","FM3C","SSG3T","SSG3N",
-            "BD","SD","TOP","HH","TOM","RIM","AUX"
+            "SSG1","SSG2","SSG3","ADP","RHY",
+            "F3B","F3C","S3T","S3N",
+            "BD","SD","TP","HH","TM","RM","AX"
         };
         static const COLORREF cols[n] = {
             GOLD, GOLD, GOLD, GOLD, GOLD, GOLD,
@@ -717,7 +730,9 @@ struct Host {
         uint8_t lv[n];
         localSynth.pmdLevels(lv);
 
-        int sx = 24, sy = top + 38, sw = width - 48, sh = 190;
+        int sx = 24, sy = top + 38;
+        int sw = width - 48 - 380, sh = 190;
+        int lx = sx + sw + 16, lw = width - lx - 24;
         fill(dc, sx, sy, sw, sh, PANEL);
         rect(dc, sx, sy, sw, sh, LINE);
         int bw = (sw - 2 - (n - 1) * 3) / n;
@@ -734,6 +749,23 @@ struct Host {
         // animated scanline over the spectrum
         int scan = (int)((GetTickCount64() / 18) % (sw - 2));
         fill(dc, sx + 1 + scan, sy + 1, 2, sh - 2, RGB(70, 90, 140));
+
+        // outgoing register log
+        fill(dc, lx, sy, lw, sh, PANEL);
+        rect(dc, lx, sy, lw, sh, LINE);
+        text(dc, lx + 8, sy + 6, "REGISTER OUT", CYAN, fBold);
+        std::deque<std::string> rl;
+        {
+            std::lock_guard<std::mutex> lk(regLogMutex);
+            rl = regLog;
+        }
+        int shown = std::min((int)rl.size(), 17);
+        for (int i = 0; i < shown; ++i) {
+            const std::string& line = rl[rl.size() - 1 - i];
+            text(dc, lx + 8, sy + 26 + i * 9, line, i == 0 ? GOLD : DIM, fSmall);
+        }
+        if (rl.empty()) text(dc, lx + 8, sy + 26,
+                              boardMode ? "waiting for PMD registers" : "select OUTPUT: COMx", DIMMER, fSmall);
 
         int ty = sy + sh + 16;
         if (!pmdTitleW.empty()) textW(dc, 24, ty, pmdTitleW, WHITE, fJp);

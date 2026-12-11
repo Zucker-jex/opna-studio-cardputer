@@ -62,7 +62,11 @@ void BoardLink::push(uint8_t type, const std::vector<uint8_t>& payload) {
 void BoardLink::start() { push(1, {}); }
 void BoardLink::stop() { push(2, {}); }
 void BoardLink::panic() { push(4, {}); }
-void BoardLink::reg(uint8_t addr, uint8_t data) { push(3, {addr, data}); }
+void BoardLink::reg(uint8_t addr, uint8_t data, uint32_t frame) {
+    push(3, {(uint8_t)(frame & 0xff), (uint8_t)((frame >> 8) & 0xff),
+             (uint8_t)((frame >> 16) & 0xff), (uint8_t)((frame >> 24) & 0xff),
+             addr, data});
+}
 
 void BoardLink::loop() {
     while (run_) {

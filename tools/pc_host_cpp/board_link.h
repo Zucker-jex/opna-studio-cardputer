@@ -23,7 +23,7 @@ public:
     void start();
     void stop();
     void panic();
-    void reg(uint8_t addr, uint8_t data);
+    void reg(uint8_t addr, uint8_t data, uint32_t frame);
 
 private:
     void push(uint8_t type, const std::vector<uint8_t>& payload);

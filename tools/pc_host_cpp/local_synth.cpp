@@ -61,9 +61,9 @@ struct LocalSynth::Impl {
     std::string pmdTitle;
     LocalSynth::RegSink regSink;
     std::atomic<bool> pmdMute{false};
-    static void reg_tramp(void* u, unsigned addr, unsigned data) {
+    static void reg_tramp(void* u, unsigned addr, unsigned data, uint32_t frame) {
         auto* self = static_cast<Impl*>(u);
-        if (self->regSink) self->regSink((uint8_t)addr, (uint8_t)data);
+        if (self->regSink) self->regSink((uint8_t)addr, (uint8_t)data, frame);
     }
 
     void write(uint32_t reg, uint32_t val) { opna_writereg(&chip, reg, val); }

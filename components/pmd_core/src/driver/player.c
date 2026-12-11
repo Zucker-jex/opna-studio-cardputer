@@ -36,7 +36,8 @@ static void cb_writereg(struct fmdriver_work *w, unsigned addr, unsigned data) {
   if (addr == 0x10 && (data & 0x7f)) g_rhythm_hit = 1;
   opna_timer_writereg((struct opna_timer *)w->opna, addr, data);
   if (g_player_instance.reg_cb)
-    g_player_instance.reg_cb(g_player_instance.reg_user, addr, data);
+    g_player_instance.reg_cb(g_player_instance.reg_user, addr, data,
+                             (uint32_t)g_player_instance.opna.generated_frames);
 }
 static unsigned cb_readreg(struct fmdriver_work *w, unsigned addr) {
   struct opna_timer *t = (struct opna_timer *)w->opna;

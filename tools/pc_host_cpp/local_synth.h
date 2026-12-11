@@ -22,7 +22,7 @@ public:
     bool pmdLoaded() const;
     std::string pmdTitle() const;
     void pmdLevels(uint8_t out[22]) const;
-    using RegSink = std::function<void(uint8_t addr, uint8_t data)>;
+    using RegSink = std::function<void(uint8_t addr, uint8_t data, uint32_t frame)>;
     void setPmdRegSink(RegSink sink);
     void setPmdMute(bool mute);
 

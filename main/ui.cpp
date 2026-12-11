@@ -26,6 +26,7 @@
 #include "stats.h"
 #include "file_manager.h"
 #include "pmd_audio.h"
+#include "remote_opna.h"
 #include "midi_synth.h"
 #include "usb_composite.h"
 #include "jp_font.h"
@@ -766,9 +767,84 @@ static void draw_midi_hud(lgfx::LovyanGFX *d) {
   text_r(d, 236, 123, "HOLD ESC", C_DIMMER);
 }
 
+static void draw_remote_main(lgfx::LovyanGFX *d) {
+  draw_background(d, 320, 240);
+  d->fillRect(0, 0, 320, 18, C_PANEL);
+  set_font(d, 1);
+  text_bg(d, 4, 5, "OPNA STUDIO", C_GOLD, C_PANEL);
+  text_bg(d, 100, 5, "> REMOTE", C_GREEN, C_PANEL);
+  text_bg(d, 164, 5, "REGISTER STREAM", C_CYAN, C_PANEL);
+  text_bg(d, 288, 5, "USB", C_GREEN, C_PANEL);
+  d->fillRect(0, 17, 320, 1, C_GREEN);
+
+  const uint8_t *sp = studio_spectrum();
+  const uint8_t *pk = studio_spectrum_peak();
+  d->drawFastHLine(8, 168, 304, C_LINE);
+  for (int i = 0; i < 64; i++) {
+    int x = 8 + i * 4;
+    int h = sp[i];
+    uint16_t c = h > 52 ? C_RED : (h > 30 ? C_YELLOW : C_GREEN);
+    d->fillRect(x, 168 - h, 3, h, c);
+    if (pk[i]) d->drawFastHLine(x, 168 - pk[i], 3, C_WHITE);
+  }
+  char b[64];
+  struct remote_snapshot sn;
+  remote_opna_snapshot(&sn);
+  snprintf(b, sizeof(b), "SPECTRUM 64-BIN   FRAME %lu   WRITES %lu",
+           (unsigned long)sn.frame, (unsigned long)sn.writes);
+  text(d, 8, 24, b, C_DIM);
+  snprintf(b, sizeof(b), "LAST REG  0x%02X = 0x%02X",
+           sn.count ? sn.last[sn.count - 1].addr : 0,
+           sn.count ? sn.last[sn.count - 1].data : 0);
+  text(d, 8, 178, b, C_CYAN);
+  text_r(d, 312, 178, "REMOTE OPNA", C_DIMMER);
+  d->fillRect(0, 196, 320, 44, C_PANEL);
+  for (int i = 0; i < 6; i++) {
+    if (sn.count <= 0) break;
+    int k = sn.count - 1 - i;
+    if (k < 0) break;
+    int y = 200 + i * 6;
+    snprintf(b, sizeof(b), "F%08lu  A%02X  D%02X",
+             (unsigned long)sn.last[k].frame, sn.last[k].addr, sn.last[k].data);
+    text(d, 6, y, b, i == 0 ? C_GOLD : C_DIM);
+  }
+  text_r(d, 313, 230, "USB CDC / NO MIDI", C_DIMMER);
+}
+
+static void draw_remote_hud(lgfx::LovyanGFX *d) {
+  draw_background(d, 240, 135);
+  d->fillRect(0, 0, 240, 16, C_PANEL);
+  set_font(d, 1);
+  text_bg(d, 4, 4, "REMOTE OPNA", C_GREEN, C_PANEL);
+  text_bg(d, 150, 4, "REG STREAM", C_CYAN, C_PANEL);
+  d->fillRect(0, 15, 240, 1, C_GREEN);
+  struct remote_snapshot sn;
+  remote_opna_snapshot(&sn);
+  char b[48];
+  snprintf(b, sizeof(b), "FRAME %lu  WRITES %lu",
+           (unsigned long)sn.frame, (unsigned long)sn.writes);
+  text(d, 4, 18, b, C_DIM);
+  for (int i = 0; i < 8; i++) {
+    if (sn.count <= 0) break;
+    int k = sn.count - 1 - i;
+    if (k < 0) break;
+    int y = 30 + i * 11;
+    if (i == 0) d->fillRect(0, y - 1, 240, 10, C_BG2);
+    snprintf(b, sizeof(b), "%02d  A%02X  D%02X  F%lu",
+             i, sn.last[k].addr, sn.last[k].data, (unsigned long)sn.last[k].frame);
+    text(d, 4, y, b, i == 0 ? C_GOLD : C_DIM);
+  }
+  text_r(d, 236, 123, "CDC", C_DIMMER);
+}
+
 static void draw_external() {
   lgfx::LovyanGFX *d = s_ext_cv ? (lgfx::LovyanGFX *)s_ext_cv : s_ext;
   if (!d) return;
+  if (remote_opna_active()) {
+    draw_remote_main(d);
+    if (s_ext_cv) s_ext_cv->pushSprite(0, 0);
+    return;
+  }
   if (midi_screen_active()) {
     draw_midi_main(d);
     if (s_ext_cv) s_ext_cv->pushSprite(0, 0);
@@ -793,6 +869,11 @@ static void draw_external() {
 static void draw_hud() {
   lgfx::LovyanGFX *d = s_hud_cv ? (lgfx::LovyanGFX *)s_hud_cv : s_int;
   if (!d) return;
+  if (remote_opna_active()) {
+    draw_remote_hud(d);
+    if (s_hud_cv) s_hud_cv->pushSprite(0, 0);
+    return;
+  }
   if (midi_screen_active()) {
     draw_midi_hud(d);
     if (s_hud_cv) s_hud_cv->pushSprite(0, 0);
@@ -1631,7 +1712,16 @@ void ui_tick() {
     s_fps_n = 0;
     s_fps_t = now;
   }
-  if (midi_screen_active()) {
+  static uint32_t s_remote_last = 0;
+  if (remote_opna_active()) {
+    studio_lock();
+    studio_analysis_update();
+    studio_unlock();
+    if (now - s_remote_last >= 50) {
+      s_remote_last = now;
+      s_force_ext = s_force_hud = true;
+    }
+  } else if (midi_screen_active()) {
     studio_lock();
     studio_set_analysis(2);
     studio_analysis_update();

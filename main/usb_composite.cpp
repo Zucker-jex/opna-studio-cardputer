@@ -167,7 +167,11 @@ static void remote_task(void *) {
         if (c == sum) {
           if (type == 1) remote_opna_start();
           else if (type == 2) remote_opna_stop();
-          else if (type == 3 && len == 2) remote_opna_reg(payload[0], payload[1]);
+          else if (type == 3 && len == 6) {
+            uint32_t f = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                         ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+            remote_opna_reg(payload[4], payload[5], f);
+          }
           else if (type == 4) remote_opna_panic();
         }
         st = M0;

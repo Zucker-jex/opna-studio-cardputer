@@ -20,7 +20,7 @@ typedef struct pfm_player pfm_player;
 
 /* Optional register tap. Called synchronously from the render thread for every
    OPNA register write (including timer writes). Keep the callback short. */
-typedef void (*pfm_reg_cb_t)(void *user, unsigned addr, unsigned data);
+typedef void (*pfm_reg_cb_t)(void *user, unsigned addr, unsigned data, uint32_t frame);
 
 /* Storage size / alignment for a player instance. */
 size_t pfm_player_sizeof(void);

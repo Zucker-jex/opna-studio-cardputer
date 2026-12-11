@@ -297,6 +297,8 @@ static void studio_audio_task(void *arg) {
     bool idle = false;
     if (remote) {
       remote_opna_render(native, 1024);
+      studio_set_analysis(2);
+      studio_feed_analysis(native, 1024);
     } else if (midi) {
       midi_synth_process();
       midi_synth_render(native, 1024);
