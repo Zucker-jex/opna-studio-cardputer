@@ -55,7 +55,7 @@ enum {
     CMD_PAUSE, CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_PROGRAM,
     CMD_MUTE, CMD_SOLO, CMD_BPMDOWN, CMD_BPMUP,
     CMD_VIEW = 1400, CMD_ADDTRACK, CMD_DELTRACK, CMD_UNDO, CMD_QUANT,
-    CMD_VELDOWN, CMD_VELUP, CMD_TRACKSEL,
+    CMD_VELDOWN, CMD_VELUP, CMD_TRACKSEL, CMD_OPENPMD,
     CMD_TRACKPICK_BASE = 1500,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
@@ -96,6 +96,10 @@ struct Host {
     bool previewActive = false;
     int previewPitch = -1;
     int previewCh = -1;
+    bool pmdLoaded = false;
+    std::string pmdPath, pmdTitle;
+    double pmdAccum = 0.0;
+    std::chrono::steady_clock::time_point pmdStart;
     std::vector<Project> undoStack;
 
     HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
@@ -305,13 +309,20 @@ struct Host {
         drawStream(dc);
     }
 
+    double pmdSec() const {
+        if (!pmdLoaded) return 0.0;
+        if (playing) return pmdAccum + std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - pmdStart).count();
+        return pmdAccum;
+    }
+
     void drawTop(HDC dc) {
         fill(dc, 0, 0, width, TOP_H, PANEL);
         text(dc, 14, 12, "OPNA STUDIO", GOLD, fBold);
         text(dc, 150, 16, "// MIDI HOST", CYAN, fUI);
         text(dc, 270, 18, "ARRANGEMENT", DIM, fSmall);
         text(dc, 380, 15, "TIME", DIM, fSmall);
-        double sec = currentSec();
+        double sec = pmdLoaded ? pmdSec() : currentSec();
         if (sec < 0) sec = 0;
         char tb[32], bb[32];
         std::snprintf(tb, sizeof(tb), "%02d:%06.3f", (int)(sec / 60), std::fmod(sec, 60.0));
@@ -398,6 +409,7 @@ struct Host {
         put(CMD_QUANT, 58, "QNT");
         put(CMD_VELDOWN, 48, "VEL-");
         put(CMD_VELUP, 48, "VEL+");
+        put(CMD_OPENPMD, 104, "IMPORT PMD");
         char vb[32]; std::snprintf(vb, sizeof(vb), "V%d", editVel);
         text(dc, x2 + 2, TOP_H + 48, vb, CYAN, fMono);
         fill(dc, 0, TOP_H + TOOL_H - 1, width, 1, LINE);
@@ -553,7 +565,22 @@ struct Host {
         }
     }
 
+    void drawPmd(HDC dc) {
+        fill(dc, 0, arrTop(), width, streamTop() - arrTop(), BG);
+        fill(dc, 0, arrTop(), width, RULER_H, PANEL2);
+        text(dc, 12, arrTop() + 7, "PMD PLAYBACK", GOLD, fBold);
+        text(dc, 130, arrTop() + 8, "LOCAL OPNA / PMD DRIVER", CYAN, fSmall);
+        text(dc, 24, arrTop() + 52, pmdTitle, WHITE, fUI);
+        text(dc, 24, arrTop() + 80, pmdPath, DIMMER, fSmall);
+        text(dc, 24, arrTop() + 120, "PMD -> OPNA FM/SSG/Rhythm/PCM", CYAN, fSmall);
+        text(dc, 24, arrTop() + 146, "PLAY / PAUSE / STOP use the local waveOut output.", DIMMER, fSmall);
+        text(dc, 24, streamTop() - 34, playing ? "PMD PLAYING" : (paused ? "PMD PAUSED" : "PMD STOPPED"),
+             playing ? GOLD : CYAN, fBold);
+        fill(dc, 0, streamTop() - 2, width, 2, LINE);
+    }
+
     void drawArrangement(HDC dc) {
+        if (pmdLoaded) { drawPmd(dc); return; }
         if (pianoView) { drawPiano(dc); return; }
         drawRuler(dc);
         int tt = trackTop();
@@ -697,6 +724,29 @@ struct Host {
         EndPaint(hwnd, &ps);
     }
 
+    void openPmd() {
+        char file[MAX_PATH] = {};
+        OPENFILENAMEA ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd;
+        ofn.lpstrFilter = "PMD music (*.M;*.PMD)\0*.M;*.m;*.PMD;*.pmd\0All Files\0*.*\0";
+        ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (!GetOpenFileNameA(&ofn)) return;
+        stopPlay();
+        std::string err;
+        if (!localSynth.loadPmd(file, err)) {
+            MessageBoxA(hwnd, err.c_str(), "PMD import failed", MB_ICONERROR);
+            return;
+        }
+        pmdLoaded = true;
+        pmdPath = file;
+        pmdTitle = localSynth.pmdTitle();
+        pmdAccum = 0.0;
+        status = "PMD LOADED " + pmdTitle;
+        updateScroll(); invalidate();
+    }
+
     void openFile() {
         char file[MAX_PATH] = {};
         OPENFILENAMEA ofn{};
@@ -706,11 +756,13 @@ struct Host {
         ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (!GetOpenFileNameA(&ofn)) return;
+        if (pmdLoaded) { stopPlay(); localSynth.unloadPmd(); pmdLoaded = false; pmdTitle.clear(); pmdPath.clear(); }
         std::string err;
         if (!project.load(file, err)) {
             MessageBoxA(hwnd, err.c_str(), "MIDI import failed", MB_ICONERROR);
             return;
         }
+        if (pmdLoaded) { localSynth.unloadPmd(); pmdLoaded = false; pmdTitle.clear(); }
         selected = 0; hasRange = false; dragging = false;
         scrollX = scrollY = 0; pps = 74.0; rowH = 44.0;
         status = std::string("IMPORTED ") + file;
@@ -835,6 +887,19 @@ struct Host {
     }
 
     void startPlay() {
+        if (pmdLoaded) {
+            bool resume = paused;
+            bool ok = resume ? localSynth.startPmd() : localSynth.restartPmd();
+            if (!ok) { status = "PMD AUDIO OPEN FAILED"; invalidate(); return; }
+            playStart = std::chrono::steady_clock::now();
+            pmdStart = playStart;
+            if (!resume) pmdAccum = 0.0;
+            playing = true;
+            paused = false;
+            status = "PMD PLAYING";
+            invalidate();
+            return;
+        }
         if (project.tracks.empty()) return;
         haltPlayback();
         if (!openMidi()) return;
@@ -879,6 +944,16 @@ struct Host {
 
     void pausePlay() {
         if (!playing) return;
+        if (pmdLoaded) {
+            pmdAccum += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - pmdStart).count();
+            localSynth.pausePmd(true);
+            playing = false;
+            paused = true;
+            status = "PMD PAUSED";
+            invalidate();
+            return;
+        }
         previewOff();
         cursorSec = currentSec();
         stopWorker();
@@ -889,6 +964,15 @@ struct Host {
     }
 
     void stopPlay() {
+        if (pmdLoaded) {
+            localSynth.stopPmd();
+            playing = false;
+            paused = false;
+            pmdAccum = 0.0;
+            status = "PMD STOPPED";
+            invalidate();
+            return;
+        }
         stopWorker();
         cursorSec = 0;
         paused = false;
@@ -918,6 +1002,7 @@ struct Host {
     }
 
     void allOff() {
+        if (pmdLoaded) { stopPlay(); return; }
         if (midiDevice == 0) {
             if (!localSynth.running()) return;
             for (int ch = 0; ch < 16; ++ch) {
@@ -1271,6 +1356,7 @@ struct Host {
                 case CMD_VELDOWN: editVel = std::max(1, editVel - 8); invalidate(); break;
                 case CMD_VELUP: editVel = std::min(127, editVel + 8); invalidate(); break;
                 case CMD_TRACKSEL: { POINT p{x, y}; ClientToScreen(hwnd, &p); showTrackMenu(p); } break;
+                case CMD_OPENPMD: openPmd(); break;
                 default: break;
                 }
                 return;
@@ -1515,6 +1601,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         h->stopPlay();
         if (h->midi) { midiOutClose(h->midi); h->midi = nullptr; }
+        h->localSynth.unloadPmd();
         h->localSynth.stop();
         if (h->memBmp) { DeleteObject(h->memBmp); h->memBmp = nullptr; }
         if (h->memDC) { DeleteDC(h->memDC); h->memDC = nullptr; }
@@ -1554,9 +1641,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     if (wc.hIcon) SendMessageA(host.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wc.hIcon);
     host.width = 1320; host.height = 820;
     if (__argc > 1) {
+        std::string path = __argv[1];
+        std::string ext;
+        size_t dot = path.find_last_of('.');
+        if (dot != std::string::npos) ext = path.substr(dot);
+        for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
         std::string err;
-        if (host.project.load(__argv[1], err)) {
-            host.status = std::string("IMPORTED ") + __argv[1];
+        if (ext == ".m" || ext == ".pmd") {
+            if (host.localSynth.loadPmd(path, err)) {
+                host.pmdLoaded = true;
+                host.pmdPath = path;
+                host.pmdTitle = host.localSynth.pmdTitle();
+                host.status = "PMD LOADED " + host.pmdTitle;
+            } else {
+                host.status = err;
+            }
+        } else if (host.project.load(path, err)) {
+            host.status = std::string("IMPORTED ") + path;
         } else {
             host.status = err;
         }

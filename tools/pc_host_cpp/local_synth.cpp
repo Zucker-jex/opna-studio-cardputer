@@ -16,6 +16,9 @@ extern "C" {
 #include "patches.h"
 }
 #include "drum_map.h"
+#include "pfm/player.h"
+#include <cstdio>
+#include <vector>
 
 namespace {
 constexpr int SR = 48000;
@@ -49,6 +52,12 @@ struct LocalSynth::Impl {
     uint32_t phase = 0;
     int16_t src[2 * (SRC_N + 1)]{};
     int have = 0;
+    pfm_player* pmd = nullptr;
+    bool pmdReady = false;
+    std::atomic<bool> pmdPlaying{false};
+    std::atomic<bool> pmdPaused{false};
+    std::vector<uint8_t> pmdFile;
+    std::string pmdTitle;
 
     void write(uint32_t reg, uint32_t val) { opna_writereg(&chip, reg, val); }
 
@@ -173,19 +182,27 @@ struct LocalSynth::Impl {
         for (auto& e : q) apply(e);
     }
 
+    void fillNative(int16_t* buf, int frames) {
+        if (pmdPlaying) {
+            if (pmdPaused || !pmd) memset(buf, 0, (size_t)frames * 2 * sizeof(int16_t));
+            else pfm_player_render(pmd, buf, (size_t)frames);
+        } else {
+            drain();
+            opna_mix(&chip, buf, (unsigned)frames);
+        }
+    }
+
     void fillSrc() {
         src[0] = src[2 * (SRC_N - 1)];
         src[1] = src[2 * (SRC_N - 1) + 1];
-        drain();
-        opna_mix(&chip, src + 2, SRC_N - 1);
+        fillNative(src + 2, SRC_N - 1);
         have = SRC_N;
         phase -= (uint32_t)(SRC_N - 1) << 16;
     }
 
     void render(int16_t* out, int frames) {
         if (have == 0) {
-            drain();
-            opna_mix(&chip, src, SRC_N);
+            fillNative(src, SRC_N);
             have = SRC_N;
         }
         const uint32_t step = (uint32_t)(((uint64_t)PFM_MIX_RATE << 16) / SR);
@@ -223,6 +240,72 @@ struct LocalSynth::Impl {
             }
             if (!did) Sleep(2);
         }
+    }
+
+    bool loadPmd(const std::string& path, std::string& err) {
+        stop();
+        pmdReady = false;
+        pmdPlaying = false;
+        pmdPaused = false;
+        pmd = nullptr;
+        pmdFile.clear();
+        pmdTitle.clear();
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) { err = "PMD OPEN FAILED"; return false; }
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n <= 0 || n > 0xffff) { fclose(f); err = "PMD SIZE INVALID"; return false; }
+        pmdFile.resize((size_t)n);
+        size_t got = fread(pmdFile.data(), 1, (size_t)n, f);
+        fclose(f);
+        if (got != (size_t)n) { err = "PMD READ FAILED"; pmdFile.clear(); return false; }
+        pfm_player* p = pfm_player_instance();
+        pfm_player_init(p);
+        if (!pfm_player_load(p, pmdFile.data(), pmdFile.size())) {
+            pmdFile.clear();
+            err = "NOT A PMD FILE";
+            return false;
+        }
+        pmd = p;
+        pmdReady = true;
+        const char* t = pfm_player_get_title(p);
+        pmdTitle = t ? t : "";
+        err.clear();
+        return true;
+    }
+
+    void unloadPmd() {
+        stopPmd();
+        pmdReady = false;
+        pmd = nullptr;
+        pmdFile.clear();
+        pmdTitle.clear();
+    }
+
+    bool startPmd() {
+        if (!pmdReady || !pmd) return false;
+        pmdPlaying = true;
+        pmdPaused = false;
+        if (!start()) { pmdPlaying = false; return false; }
+        return true;
+    }
+
+    bool restartPmd() {
+        if (!pmdReady || !pmd) return false;
+        pfm_player_init(pmd);
+        if (!pfm_player_load(pmd, pmdFile.data(), pmdFile.size())) return false;
+        pmdPlaying = true;
+        pmdPaused = false;
+        if (!start()) { pmdPlaying = false; return false; }
+        return true;
+    }
+
+    void pausePmd(bool paused) { pmdPaused = paused; }
+    void stopPmd() {
+        pmdPlaying = false;
+        pmdPaused = false;
+        stop();
     }
 
     bool start() {
@@ -279,3 +362,11 @@ void LocalSynth::push(uint8_t s, uint8_t d1, uint8_t d2) {
     std::lock_guard<std::mutex> lk(impl->qm);
     if (impl->queue.size() < 1024) impl->queue.push_back({s, d1, d2});
 }
+bool LocalSynth::loadPmd(const std::string& p, std::string& e) { return impl->loadPmd(p, e); }
+void LocalSynth::unloadPmd() { impl->unloadPmd(); }
+bool LocalSynth::startPmd() { return impl->startPmd(); }
+bool LocalSynth::restartPmd() { return impl->restartPmd(); }
+void LocalSynth::pausePmd(bool p) { impl->pausePmd(p); }
+void LocalSynth::stopPmd() { impl->stopPmd(); }
+bool LocalSynth::pmdLoaded() const { return impl->pmdReady; }
+std::string LocalSynth::pmdTitle() const { return impl->pmdTitle; }

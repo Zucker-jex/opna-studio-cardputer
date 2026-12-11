@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 /* Local OPNA preview: firmware patches + OPNA core + waveOut. */
 class LocalSynth {
@@ -10,6 +11,15 @@ public:
     void stop();
     bool running() const;
     void push(uint8_t status, uint8_t d1, uint8_t d2);
+
+    bool loadPmd(const std::string& path, std::string& err);
+    void unloadPmd();
+    bool startPmd();
+    bool restartPmd();
+    void pausePmd(bool paused);
+    void stopPmd();
+    bool pmdLoaded() const;
+    std::string pmdTitle() const;
 
 private:
     struct Impl;

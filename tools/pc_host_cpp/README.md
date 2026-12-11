@@ -18,6 +18,14 @@ cmake --build build
 
 Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 
+## PMD playback
+
+`IMPORT PMD` (or a `.M` / `.PMD` command-line argument) loads a PMD song into
+the host. It uses the same `pmd_core` driver as the firmware, renders through
+the local OPNA engine and plays directly through `waveOut`, with no MIDI device.
+`PLAY` / `PAUSE` / `STOP` control the PMD transport; the embedded title is shown
+in the PMD panel.
+
 ## Local OPNA synth
 
 The default MIDI device is `LOCAL OPNA SYNTH`. It links the same OPNA core,
