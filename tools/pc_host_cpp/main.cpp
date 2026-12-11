@@ -734,6 +734,14 @@ struct Host {
     }
 
     void allOff() {
+        if (midiDevice == 0) {
+            if (!localSynth.running()) return;
+            for (int ch = 0; ch < 16; ++ch) {
+                localSynth.push((BYTE)(0xb0 | ch), 123, 0);
+                localSynth.push((BYTE)(0xb0 | ch), 120, 0);
+            }
+            return;
+        }
         if (!midi) return;
         for (int ch = 0; ch < 16; ++ch) {
             sendMsg((BYTE)(0xb0 | ch), 123, 0);
