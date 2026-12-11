@@ -196,7 +196,7 @@ PC 会看到两个接口。当前固件：
 PC 上位机：
 
 ```text
-tools/pc_host/opna_studio_host.py   # 主上位机：导入 MIDI + 音轨映射 + 播放流
+tools/pc_host/opna_studio_host.py   # 主上位机：DAW 编曲视图 + 音轨映射 + 播放流
 tools/pc_host/opna_host.py          # 旧版测试/CDC 工具
 tools/pc_host/quick_test.py         # 固件自动回归
 tools/pc_host/requirements.txt
