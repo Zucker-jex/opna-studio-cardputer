@@ -162,7 +162,7 @@ jobs:
             ### Windows host
 
             `opna-studio-host-cpp-${{ github.ref_name }}.exe` is a statically linked Win32 C++
-            build. It imports MIDI, maps tracks to FM/SSG/DRM, edits segment
-            routing, saves MIDI, and supports live mute/solo/program changes.
+            build. It includes the local OPNA synth, MIDI arrangement/piano roll,
+            PMD playback, and the scheme-B OPNA register stream to the board.
 
             Full notes and checksums are included with the firmware artifact.

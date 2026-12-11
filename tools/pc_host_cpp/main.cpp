@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -45,7 +46,6 @@ static const char* TARGET_NAME[11] = {
     "OFF","FM1","FM2","FM3","FM4","FM5","FM6","SSG1","SSG2","SSG3","DRM"
 };
 static const int TOP_H = 58;
-static const int TOOL_H = 72;
 static const int RULER_H = 28;
 static const int HEADER_W = 286;
 static const int STREAM_H = 118;

@@ -1,6 +1,6 @@
 # NOTICE — third-party code and changes
 
-**OPNA Studio Cardputer · v4.1 · 2026-12**
+**OPNA Studio Cardputer · v5.0 · 2026-12**
 
 This is the Cardputer port of OPNA Studio P2. The OPNA core/BSP attribution
 below is inherited from P2. In addition, this project vendors:
