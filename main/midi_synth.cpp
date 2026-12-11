@@ -205,6 +205,7 @@ void midi_synth_init(void) {
   memset(&S, 0, sizeof(S));
   opna_reset(&S.opna);
   opna_writereg(&S.opna, 0x07, 0x38);  /* SSG A/B/C tone on, noise off */
+  opna_writereg(&S.opna, 0x11, 0x3f);  /* rhythm total level: loud */
   for (int i = 0; i < 16; i++) S.patch[i] = (uint8_t)(i % ST_PATCHES);
   s_q = xQueueCreate(128, sizeof(struct MidiEvent));
 }
@@ -219,6 +220,7 @@ void midi_synth_event(uint8_t status, uint8_t d1, uint8_t d2) {
     pmd_audio_stop();
     opna_reset(&S.opna);
     opna_writereg(&S.opna, 0x07, 0x38);
+    opna_writereg(&S.opna, 0x11, 0x3f);
     S.active = 1;
     studio_unlock();
   }
