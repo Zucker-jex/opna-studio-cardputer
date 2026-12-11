@@ -113,8 +113,10 @@ struct LocalSynth::Impl {
     }
 
     void allOff() {
-        for (auto& v : fm) if (v.on) { fm_key(v.ch, 0); v.on = false; }
-        for (int i = 0; i < 3; ++i) if (ssg[i].on) { write(0x08 + i, 0); ssg[i].on = false; }
+        for (int i = 0; i < 6; ++i)
+            if (fm[i].on) { fm_key(i, 0); fm[i].on = false; }
+        for (int i = 0; i < 3; ++i)
+            if (ssg[i].on) { write(0x08 + i, 0); ssg[i].on = false; }
     }
 
     int pick(Voice* pool, int n, int ch, int note) {

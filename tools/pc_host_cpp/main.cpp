@@ -103,6 +103,9 @@ struct Host {
     std::thread worker;
     std::atomic<uint64_t> generation{0};
     std::mutex midiMutex;
+    bool bpmEditing = false;
+    std::string bpmText;
+    RECT bpmHit{};
 
     std::mutex logMutex;
     std::deque<std::string> logs;
@@ -296,9 +299,15 @@ struct Host {
         char tb[32], bb[32];
         std::snprintf(tb, sizeof(tb), "%02d:%06.3f", (int)(sec / 60), std::fmod(sec, 60.0));
         text(dc, 420, 8, tb, GOLD, fBold);
-        std::snprintf(bb, sizeof(bb), "%.0f BPM", project.bpm());
-        if (project.tracks.empty()) std::snprintf(bb, sizeof(bb), "-- BPM");
-        text(dc, 535, 15, bb, CYAN, fMono);
+        if (bpmEditing) {
+            std::string e = "BPM " + bpmText + "_";
+            text(dc, 535, 15, e, GOLD, fMono);
+        } else {
+            std::snprintf(bb, sizeof(bb), "BPM %.0f", project.bpm());
+            if (project.tracks.empty()) std::snprintf(bb, sizeof(bb), "BPM --");
+            text(dc, 535, 15, bb, CYAN, fMono);
+        }
+        bpmHit = {525, 9, 625, 47};
         int y = 13, h = 30, x = width - 10;
         struct B { int id; const char* label; int w; };
         B bs[] = {
@@ -906,6 +915,12 @@ struct Host {
     }
 
     void onLeftDown(int x, int y) {
+        if (PtInRect(&bpmHit, {x, y})) {
+            bpmEditing = true;
+            bpmText.clear();
+            invalidate();
+            return;
+        }
         if (!project.tracks.empty() && x >= viewLeft() && y >= arrTop() && y < trackTop()) {
             double sec = (x - viewLeft() + scrollX - 8) / pps;
             bool wasPlaying = playing;
@@ -1008,7 +1023,29 @@ struct Host {
     }
     void onMiddleUp() { panning = false; ReleaseCapture(); }
 
+    bool onChar(uint32_t ch) {
+        if (!bpmEditing) return false;
+        if (ch >= '0' && ch <= '9' && bpmText.size() < 3) {
+            bpmText.push_back((char)ch);
+            invalidate();
+        } else if (ch == '' && !bpmText.empty()) {
+            bpmText.pop_back();
+            invalidate();
+        }
+        return true;
+    }
+
     bool onKey(int vk) {
+        if (bpmEditing) {
+            if (vk == VK_RETURN) {
+                int v = bpmText.empty() ? (int)(project.bpm() + 0.5) : std::atoi(bpmText.c_str());
+                bpmEditing = false;
+                setBpm(v);
+                return true;
+            }
+            if (vk == VK_ESCAPE) { bpmEditing = false; invalidate(); return true; }
+            return true;
+        }
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (vk == VK_SPACE) { togglePlay(); return true; }
@@ -1055,6 +1092,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER: h->onTimer(); return 0;
     case WM_KEYDOWN:
         if (h->onKey((int)wp)) return 0;
+        return DefWindowProcA(hwnd, msg, wp, lp);
+    case WM_CHAR:
+        if (h->onChar((uint32_t)wp)) return 0;
         return DefWindowProcA(hwnd, msg, wp, lp);
     case WM_LBUTTONDOWN: h->onLeftDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_LBUTTONUP: h->onLeftUp(); return 0;

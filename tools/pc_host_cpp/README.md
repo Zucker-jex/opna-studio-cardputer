@@ -54,7 +54,7 @@ from the toolbar / context menu; the override is written by SAVE/SAVE AS.
 - `Ctrl + wheel`: vertical zoom;
 - middle-drag: pan the arrangement;
 - `PLAY` / `PAUSE` / `STOP` / `ALL OFF`;
-- `BPM-` / `BPM+` adjust the project tempo and restart playback at the current position;
+- click the BPM field and type 30–300, or use `BPM-` / `BPM+`; changes restart playback at the current position;
 - click the time ruler to seek; while playing it continues from the new point,
   while paused/stopped it only moves the playhead (press Space/PLAY to start);
 - `Space`: play/pause;
