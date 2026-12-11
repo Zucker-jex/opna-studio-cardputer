@@ -391,6 +391,7 @@ class App:
         for w in (self.timeline, self.ruler, self.header):
             w.bind("<MouseWheel>", self.on_wheel)
             w.bind("<Alt-MouseWheel>", self.on_zoom)
+            w.bind("<Control-MouseWheel>", self.on_zoom_y)
             w.bind("<ButtonPress-2>", self.on_pan_start)
             w.bind("<B2-Motion>", self.on_pan_move)
             w.bind("<ButtonRelease-2>", self.on_pan_end)
@@ -433,6 +434,8 @@ class App:
     def on_wheel(self, e):
         if e.state & (0x20000 | 0x8):
             return self.on_zoom(e)
+        if e.state & 0x4:
+            return self.on_zoom_y(e)
         self._yset("scroll", -1 if e.delta > 0 else 1, "units")
         return "break"
 
@@ -463,6 +466,22 @@ class App:
         self.PPS = new
         self.redraw()
         self.set_x_pixels(sec * new + 8 - e.x)
+        return "break"
+
+    def on_zoom_y(self, e):
+        if not self.p:
+            return "break"
+        old = self.ROW_H
+        factor = 1.16 if e.delta > 0 else 1 / 1.16
+        new = max(24.0, min(84.0, old * factor))
+        if abs(new - old) < 0.01:
+            return "break"
+        y = self.timeline.canvasy(e.y)
+        row = y / old
+        frac = row - int(row)
+        self.ROW_H = new
+        self.redraw()
+        self.set_y_pixels(row * new + frac * new - e.y)
         return "break"
 
     def on_pan_start(self, e):
