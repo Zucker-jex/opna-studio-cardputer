@@ -682,8 +682,7 @@ struct Host {
         if (playing) {
             if (restartIfPlaying) startPlay();
         } else {
-            paused = false;
-            status = "SEEK";
+            status = paused ? "PAUSED" : "SEEK";
             invalidate();
         }
     }
@@ -801,8 +800,9 @@ struct Host {
     void onLeftDown(int x, int y) {
         if (!project.tracks.empty() && x >= viewLeft() && y >= arrTop() && y < trackTop()) {
             double sec = (x - viewLeft() + scrollX - 8) / pps;
+            bool wasPlaying = playing;
             seekTo(sec, false);
-            startPlay();
+            if (wasPlaying) startPlay();
             return;
         }
         for (auto& b : buttons) {

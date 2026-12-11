@@ -29,7 +29,8 @@ Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 - `Ctrl + wheel`: vertical zoom;
 - middle-drag: pan the arrangement;
 - `PLAY` / `PAUSE` / `STOP` / `ALL OFF`;
-- click the time ruler to seek and play from that point;
+- click the time ruler to seek; while playing it continues from the new point,
+  while paused/stopped it only moves the playhead (press Space/PLAY to start);
 - `Space`: play/pause;
 - `Home` / `End`: seek start/end;
 - `Left` / `Right`: seek ±5 s;
