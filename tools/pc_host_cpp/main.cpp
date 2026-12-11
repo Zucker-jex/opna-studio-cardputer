@@ -96,13 +96,14 @@ struct Host {
     std::string status = "IMPORT A MIDI FILE";
 
     std::atomic<bool> playing{false};
-    std::atomic<bool> stopFlag{false};
     bool paused = false;
     double cursorSec = 0.0;
     double playBaseSec = 0.0;
-    std::thread worker;
     std::chrono::steady_clock::time_point playStart;
     std::string playPath;
+    std::vector<PlayItem> playItems;
+    size_t playIndex = 0;
+    int frameTick = 0;
 
     std::mutex logMutex;
     std::deque<std::string> logs;
@@ -580,8 +581,6 @@ struct Host {
     }
 
     void haltPlayback() {
-        stopFlag = true;
-        if (worker.joinable()) worker.join();
         playing = false;
         allOff();
     }
@@ -611,6 +610,10 @@ struct Host {
         }
     }
 
+    void setTransportTimer(bool playingNow) {
+        SetTimer(hwnd, 1, playingNow ? 10 : 30, nullptr);
+    }
+
     void startPlay() {
         if (project.tracks.empty()) return;
         haltPlayback();
@@ -623,35 +626,15 @@ struct Host {
         { std::lock_guard<std::mutex> lk(logMutex); logs.clear(); }
         cursorSec = base;
         playBaseSec = base;
-        stopFlag = false;
+        playItems = std::move(items);
+        playIndex = 0;
+        frameTick = 0;
         playing = true;
         paused = false;
         playStart = std::chrono::steady_clock::now();
         playPath = project.path;
         resumeActiveNotes(base);
-        worker = std::thread([this, items, base]() {
-            size_t i = 0;
-            while (i < items.size() && !stopFlag) {
-                auto target = playStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double>(items[i].at - base));
-                while (!stopFlag && std::chrono::steady_clock::now() < target)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                if (stopFlag) break;
-                int ch = items[i].target - 1;
-                if (ch >= 0 && ch < 16) {
-                    sendMsg((BYTE)((items[i].status & 0xf0) | ch), items[i].d1, items[i].d2);
-                    log(items[i].log);
-                }
-                ++i;
-            }
-            if (!stopFlag) {
-                cursorSec = duration();
-                paused = false;
-                status = "DONE";
-            }
-            playing = false;
-            PostMessageA(hwnd, WM_APP + 2, 0, 0);
-        });
+        setTransportTimer(true);
         status = "PLAYING";
         invalidate();
     }
@@ -662,6 +645,7 @@ struct Host {
         haltPlayback();
         paused = true;
         status = "PAUSED";
+        setTransportTimer(false);
         invalidate();
     }
 
@@ -670,6 +654,7 @@ struct Host {
         cursorSec = 0;
         paused = false;
         status = "STOPPED";
+        setTransportTimer(false);
         invalidate();
     }
 
@@ -928,12 +913,35 @@ struct Host {
     void onTimer() {
         if (!playing) return;
         double sec = currentSec();
+        // UI transport is driven by the window timer; no worker thread is
+        // joined from the message loop, so pause/seek cannot deadlock.
+        while (playIndex < playItems.size() && playItems[playIndex].at <= sec + 0.004) {
+            const PlayItem& e = playItems[playIndex];
+            int ch = e.target - 1;
+            if (ch >= 0 && ch < 16) {
+                sendMsg((BYTE)((e.status & 0xf0) | ch), e.d1, e.d2);
+                log(e.log);
+            }
+            ++playIndex;
+        }
+        if (playIndex >= playItems.size() && sec >= duration() - 0.01) {
+            playing = false;
+            cursorSec = duration();
+            paused = false;
+            status = "DONE";
+            setTransportTimer(false);
+            invalidate();
+            return;
+        }
         int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
         if (px > width - 70) {
             scrollX += viewW() / 2;
             updateScroll();
         }
-        invalidate();
+        if (++frameTick >= 3) {
+            frameTick = 0;
+            invalidate();
+        }
     }
 };
 
@@ -1000,6 +1008,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->midi) { midiOutClose(h->midi); h->midi = nullptr; }
         if (h->memBmp) { DeleteObject(h->memBmp); h->memBmp = nullptr; }
         if (h->memDC) { DeleteDC(h->memDC); h->memDC = nullptr; }
+        timeEndPeriod(1);
         PostQuitMessage(0); return 0;
     default: break;
     }
@@ -1045,6 +1054,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     host.updateScroll();
     ShowWindow(host.hwnd, show);
     SetFocus(host.hwnd);
+    timeBeginPeriod(1);
     SetTimer(host.hwnd, 1, 30, nullptr);
     MSG msg;
     while (GetMessage(&msg, nullptr, 0, 0)) {
