@@ -30,8 +30,8 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 
 ```text
 ESP-IDF 5.5.6 / esp32s3
-App:    971 936 B (0xED4A0)
-Merged: 1 037 472 B (0xFD4A0)
+App:    974 672 B (0xEDF50)
+Merged: 1 040 208 B (0xFDF50)
 ```
 
 > 原有双屏、音频、键盘、SEQ/MIX/SYS、存档和 MIDI 已在开发样机验证。
@@ -177,7 +177,10 @@ PC 会看到两个接口。当前固件：
 
 - 接收 Note On/Off、CC、Program Change 等 MIDI 4-byte event；
 - 在 CDC 控制台打印收到的 MIDI 事件；
-- 还没有把 MIDI 映射到 OPNA 声部；
+- Note On 自动进入 MIDI 模式；
+- 6 个 FM + 3 个 SSG 动态分配，MIDI Channel 10 走 OPNA Rhythm 鼓；
+- CC64 Sustain、CC120/123 All Sound/Notes Off；
+- Program Change 选择现有 8 个 OPNA patch；
 - 日志不再走 USB Serial/JTAG，而走 CDC。
 
 因为 UART 43/44 没有引出，调试/烧录注意：
@@ -473,7 +476,7 @@ opna-studio-cardputer/
 
 - 耳机音量预设为手动选择（硬件自动静音喇叭；ADV 无检测 GPIO）；
 - SYN 页数字键用于钢琴，切页用 `Tab`/`Backspace`（设计行为）；
-- MIDI 输入已开始接入 USB 复合设备；OPNA 声部映射仍在下一阶段。
+- USB MIDI 输入已接入 OPNA：6 FM + 3 SSG + 鼓。
 - 没有外部音色包加载器（功能边界）；
 - PMD 的 PPZ8/ADPCM 声部不加载：PPZ8 静音，ADPCM stub；
 - FILES 只浏览 `/sdcard`，8.3 文件名优先；

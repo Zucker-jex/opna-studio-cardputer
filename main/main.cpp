@@ -39,6 +39,7 @@
 #include "stats.h"
 #include "pmd_audio.h"
 #include "usb_composite.h"
+#include "midi_synth.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "opna-cardputer";
@@ -289,9 +290,13 @@ static void studio_audio_task(void *arg) {
   while (true) {
     uint32_t t0 = (uint32_t)esp_timer_get_time();
     studio_lock();
+    bool midi = midi_synth_active();
     bool pmd = pmd_audio_active();
     bool idle = false;
-    if (pmd) {
+    if (midi) {
+      midi_synth_process();
+      midi_synth_render(native, 1024);
+    } else if (pmd) {
       pmd_audio_render(native, 1024);
     } else {
       idle = studio_is_idle();
@@ -313,7 +318,7 @@ static void studio_audio_task(void *arg) {
                (int)g_hp_att);
     }
     if (used > 18460u) g_underruns = g_underruns + 1;
-    if (!pmd && idle) memset(native, 0, sizeof(native));
+    if (!midi && !pmd && idle) memset(native, 0, sizeof(native));
     src[0] = last_l;
     src[1] = last_r;
     memcpy(src + 2, native, sizeof(native));
@@ -380,9 +385,10 @@ extern "C" void app_main(void) {
   M5.Display.setRotation(1);
   M5.Display.setBrightness(g_backlight);
 
+  studio_guard_init();
+  midi_synth_init();
   usb_composite_init();
 
-  studio_guard_init();
   if (!M5.Imu.begin()) ESP_LOGW(TAG, "IMU begin failed");
   bool ext_ok = init_external_display();
   bool sd_ok = mount_sd();

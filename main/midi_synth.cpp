@@ -1,0 +1,250 @@
+#include "midi_synth.h"
+
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "pfm/opna.h"
+#include "patches.h"
+#include "notes.h"
+#include "studio_guard.h"
+#include "studio.h"
+#include "pmd_audio.h"
+
+struct MidiEvent { uint8_t status, d1, d2; };
+
+struct MidiVoice {
+  uint8_t active;
+  uint8_t sustained;
+  uint8_t note;
+  uint8_t vel;
+  uint8_t ch;
+  uint8_t patch;
+  uint32_t age;
+};
+
+struct MidiSynth {
+  struct opna opna;
+  struct MidiVoice fm[6];
+  struct MidiVoice ssg[3];
+  uint8_t patch[16];
+  uint8_t volume[16];
+  uint8_t sustain[16];
+  uint32_t age;
+  volatile int active;
+};
+
+static struct MidiSynth S;
+static QueueHandle_t s_q;
+static int drum_index(int note) {
+  switch (note) {
+  case 36: return 0;
+  case 38: return 1;
+  case 42: case 46: return 3;
+  case 45: case 47: case 48: return 4;
+  case 49: return 2;
+  case 37: return 5;
+  default: return -1;
+  }
+}
+
+static void fm_patch_write(int ch, int patch) {
+  const struct st_patch *p = &st_patches[patch % ST_PATCHES];
+  unsigned b = ch >= 3 ? 0x100u : 0u, c = (unsigned)ch % 3u;
+  for (int s = 0; s < 4; s++) {
+    const struct st_op *o = &p->op[s];
+    unsigned r = 0x30u + b + c + 4u * (unsigned)s;
+    opna_writereg(&S.opna, r, ((unsigned)o->det << 4) | (o->mul & 15));
+    opna_writereg(&S.opna, r + 0x10, o->tl & 0x7f);
+    opna_writereg(&S.opna, r + 0x20, ((unsigned)o->ks << 6) | (o->ar & 31));
+    opna_writereg(&S.opna, r + 0x30, o->dr & 31);
+    opna_writereg(&S.opna, r + 0x40, o->sr & 31);
+    opna_writereg(&S.opna, r + 0x50, ((unsigned)o->sl << 4) | (o->rr & 15));
+  }
+  opna_writereg(&S.opna, 0xB0u + b + c, ((unsigned)p->fb << 3) | (p->alg & 7));
+  opna_writereg(&S.opna, 0xB4u + b + c, 0xC0);
+}
+
+static void fm_key(int ch, int on) {
+  unsigned b = ch >= 3 ? 4u : 0u, c = (unsigned)ch % 3u;
+  opna_writereg(&S.opna, 0x28, (on ? 0xF0u : 0x00u) | b | c);
+}
+
+static void fm_freq(int ch, int note) {
+  if (note < 0) note = 0;
+  if (note > 127) note = 127;
+  unsigned b = ch >= 3 ? 0x100u : 0u, c = (unsigned)ch % 3u;
+  unsigned blk = studio_note_blk[note], fnum = studio_note_fnum[note];
+  opna_writereg(&S.opna, 0xA4u + b + c, (blk << 3) | (fnum >> 8));
+  opna_writereg(&S.opna, 0xA0u + b + c, fnum & 0xff);
+}
+
+static void fm_note_on(int ch, int note, int vel) {
+  fm_key(ch, 0);
+  fm_patch_write(ch, S.patch[ch]);
+  fm_freq(ch, note);
+  const struct st_patch *p = &st_patches[S.patch[ch] % ST_PATCHES];
+  int att = (127 - vel) * 48 / 127;
+  unsigned b = ch >= 3 ? 0x100u : 0u, c = (unsigned)ch % 3u;
+  for (int s = 0; s < 4; s++) {
+    int tl = p->op[s].tl + ((st_patch_carriers(p->alg) & (1u << s)) ? att : 0);
+    if (tl > 127) tl = 127;
+    opna_writereg(&S.opna, 0x40u + b + c + 4u * (unsigned)s, (unsigned)tl);
+  }
+  fm_key(ch, 1);
+}
+
+static void ssg_note_on(int ch, int note, int vel) {
+  unsigned tp = studio_note_ssg[note < 0 ? 0 : (note > 127 ? 127 : note)];
+  int vol = (vel * 15) / 127;
+  if (vol < 1) vol = 1;
+  opna_writereg(&S.opna, 0x00u + 2u * (unsigned)ch, tp & 0xff);
+  opna_writereg(&S.opna, 0x01u + 2u * (unsigned)ch, (tp >> 8) & 0x0f);
+  opna_writereg(&S.opna, 0x08u + (unsigned)ch, (unsigned)vol);
+}
+
+static void ssg_off(int ch) {
+  opna_writereg(&S.opna, 0x08u + (unsigned)ch, 0);
+}
+
+static void drum_hit(int d, int vel) {
+  int lvl = (vel * 31) / 127;
+  if (lvl < 1) lvl = 1;
+  opna_writereg(&S.opna, 0x18u + (unsigned)d, 0xC0u | (unsigned)lvl);
+  opna_writereg(&S.opna, 0x10, 1u << (unsigned)d);
+}
+
+static void fm_release(int ch) {
+  fm_key(ch, 0);
+}
+
+static void ssg_release(int ch) {
+  ssg_off(ch);
+}
+
+static struct MidiVoice *alloc_voice(struct MidiVoice *pool, int n) {
+  for (int i = 0; i < n; i++) if (!pool[i].active) {
+    pool[i].age = ++S.age;
+    return &pool[i];
+  }
+  int oldest = 0;
+  for (int i = 1; i < n; i++) if (pool[i].age < pool[oldest].age) oldest = i;
+  struct MidiVoice *v = &pool[oldest];
+  v->active = 0;
+  return v;
+}
+
+static void note_on(uint8_t ch, uint8_t note, uint8_t vel) {
+  if (ch == 9) {
+    int d = drum_index(note);
+    if (d >= 0) drum_hit(d, vel);
+    return;
+  }
+  int fv = -1, sv = -1;
+  for (int i = 0; i < 6; i++) if (S.fm[i].active && S.fm[i].note == note && S.fm[i].ch == ch) fv = i;
+  for (int i = 0; i < 3; i++) if (S.ssg[i].active && S.ssg[i].note == note && S.ssg[i].ch == ch) sv = i;
+  if (fv >= 0) { fm_release(fv); S.fm[fv].active = 0; }
+  if (sv >= 0) { ssg_release(sv); S.ssg[sv].active = 0; }
+  struct MidiVoice *v = nullptr;
+  int use_ssg = 0;
+  if (ch >= 6) use_ssg = 1;
+  if (!use_ssg) {
+    v = alloc_voice(S.fm, 6);
+    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = S.patch[ch]; fm_note_on((int)(v - S.fm), note, vel); }
+  }
+  if (!v) {
+    v = alloc_voice(S.ssg, 3);
+    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = 0; ssg_note_on((int)(v - S.ssg), note, vel); }
+  }
+}
+
+static void note_off(uint8_t ch, uint8_t note) {
+  for (int i = 0; i < 6; i++) {
+    if (S.fm[i].active && S.fm[i].ch == ch && S.fm[i].note == note) {
+      if (S.sustain[ch]) { S.fm[i].sustained = 1; }
+      else { fm_release(i); S.fm[i].active = 0; }
+    }
+  }
+  for (int i = 0; i < 3; i++) {
+    if (S.ssg[i].active && S.ssg[i].ch == ch && S.ssg[i].note == note) {
+      if (S.sustain[ch]) S.ssg[i].sustained = 1;
+      else { ssg_release(i); S.ssg[i].active = 0; }
+    }
+  }
+}
+
+static void all_notes_off(void) {
+  for (int i = 0; i < 6; i++) if (S.fm[i].active) { fm_release(i); S.fm[i].active = 0; }
+  for (int i = 0; i < 3; i++) if (S.ssg[i].active) { ssg_release(i); S.ssg[i].active = 0; }
+}
+
+static void handle(const struct MidiEvent &e) {
+  uint8_t type = e.status & 0xF0;
+  uint8_t ch = e.status & 0x0F;
+  switch (type) {
+  case 0x80: note_off(ch, e.d1); break;
+  case 0x90: if (e.d2) note_on(ch, e.d1, e.d2); else note_off(ch, e.d1); break;
+  case 0xB0:
+    if (e.d1 == 64) {
+      S.sustain[ch] = e.d2 >= 64;
+      if (!S.sustain[ch]) {
+        for (int i = 0; i < 6; i++) if (S.fm[i].active && S.fm[i].sustained) { fm_release(i); S.fm[i].active = 0; }
+        for (int i = 0; i < 3; i++) if (S.ssg[i].active && S.ssg[i].sustained) { ssg_release(i); S.ssg[i].active = 0; }
+      }
+    } else if (e.d1 == 120 || e.d1 == 123) {
+      all_notes_off();
+    }
+    break;
+  case 0xC0:
+    S.patch[ch] = e.d1 % ST_PATCHES;
+    break;
+  default: break;
+  }
+}
+
+void midi_synth_init(void) {
+  memset(&S, 0, sizeof(S));
+  opna_reset(&S.opna);
+  for (int i = 0; i < 16; i++) S.patch[i] = (uint8_t)(i % ST_PATCHES);
+  s_q = xQueueCreate(128, sizeof(struct MidiEvent));
+}
+
+int midi_synth_active(void) { return S.active; }
+
+void midi_synth_event(uint8_t status, uint8_t d1, uint8_t d2) {
+  if (status >= 0xF0 || !s_q) return;
+  if ((status & 0xF0) == 0x90 && d2 && !S.active) {
+    studio_lock();
+    studio_play(0);
+    pmd_audio_stop();
+    opna_reset(&S.opna);
+    S.active = 1;
+    studio_unlock();
+  }
+  struct MidiEvent e = { status, d1, d2 };
+  xQueueSend(s_q, &e, 0);
+}
+
+void midi_synth_process(void) {
+  if (!S.active) return;
+  struct MidiEvent e;
+  while (xQueueReceive(s_q, &e, 0) == pdTRUE) handle(e);
+}
+
+void midi_synth_render(int16_t *buf, int frames) {
+  opna_mix(&S.opna, buf, (unsigned)frames);
+}
+
+void midi_synth_all_notes_off(void) {
+  if (!S.active) return;
+  all_notes_off();
+}
+
+void midi_synth_stop(void) {
+  S.active = 0;
+  if (s_q) xQueueReset(s_q);
+  memset(S.fm, 0, sizeof(S.fm));
+  memset(S.ssg, 0, sizeof(S.ssg));
+  memset(S.sustain, 0, sizeof(S.sustain));
+  S.age = 0;
+  opna_reset(&S.opna);
+}

@@ -26,6 +26,7 @@
 #include "stats.h"
 #include "file_manager.h"
 #include "pmd_audio.h"
+#include "midi_synth.h"
 #include "jp_font.h"
 #include <M5Unified.hpp>
 #include <esp_heap_caps.h>
@@ -152,7 +153,9 @@ static void draw_status(lgfx::LovyanGFX *d) {
   d->fillRect(0, 0, 320, 18, C_PANEL);
   set_font(d, 1);
   text_bg(d, 4, 5, "OPNA STUDIO", C_GOLD, C_PANEL);
-  if (pmd_audio_active()) {
+  if (midi_synth_active()) {
+    text_bg(d, 100, 5, "> MIDI", C_GREEN, C_PANEL);
+  } else if (pmd_audio_active()) {
     text_bg(d, 100, 5, pmd_audio_paused() ? "||PAUSE" : "> PMD",
             pmd_audio_paused() ? C_GOLD : C_GREEN, C_PANEL);
   } else {
@@ -699,12 +702,15 @@ static void draw_hud() {
   text_bg(d, 4, 4, k_page[s_page], s_page_accent[s_page], C_PANEL);
   {
     bool pmd = pmd_audio_active();
-    text_bg(d, 44, 4,
-            pmd ? (pmd_audio_paused() ? "||PAUSE" : "PMD")
-                : (studio_playing() ? "PLAY" : "||STOP"),
-            pmd ? (pmd_audio_paused() ? C_GOLD : C_GREEN)
-                : (studio_playing() ? C_GREEN : C_DIMMER),
-            C_PANEL);
+    if (midi_synth_active())
+      text_bg(d, 44, 4, "MIDI", C_GREEN, C_PANEL);
+    else
+      text_bg(d, 44, 4,
+              pmd ? (pmd_audio_paused() ? "||PAUSE" : "PMD")
+                  : (studio_playing() ? "PLAY" : "||STOP"),
+              pmd ? (pmd_audio_paused() ? C_GOLD : C_GREEN)
+                  : (studio_playing() ? C_GREEN : C_DIMMER),
+              C_PANEL);
   }
   text_bg(d, 202, 4, s_sd_ok ? "SD" : "NO", s_sd_ok ? C_GREEN : C_RED, C_PANEL);
   d->fillRect(0, 15, 240, 1, s_page_accent[s_page]);
@@ -1080,7 +1086,10 @@ void ui_key(int key) {
   case UI_PAGE4: set_page(4); break;
   case UI_PLAY:
     studio_lock();
-    if (pmd_audio_active()) {
+    if (midi_synth_active()) {
+      midi_synth_all_notes_off();
+      set_msg("MIDI NOTES OFF");
+    } else if (pmd_audio_active()) {
       pmd_audio_toggle_pause();
       set_msg(pmd_audio_paused() ? "PMD PAUSE" : "PMD PLAY");
     } else {
@@ -1342,6 +1351,7 @@ void ui_key(int key) {
         char path[256];
         fm_full_path(s_file_sel, path, sizeof(path));
         studio_lock();
+        midi_synth_stop();
         studio_play(0);
         s_pmd_mix_sel = 0;
         s_pmd_mix_top = 0;
@@ -1353,6 +1363,7 @@ void ui_key(int key) {
         char path[256];
         fm_full_path(s_file_sel, path, sizeof(path));
         studio_lock();
+        midi_synth_stop();
         pmd_audio_stop();
         int v = g_volume, b = g_backlight;
         int r = persist_load_path(path, &v, &b);
@@ -1411,6 +1422,7 @@ void ui_key(int key) {
       case SYS_LOAD: {
         ESP_LOGI("ui", "LOAD requested");
         studio_lock();
+        midi_synth_stop();
         pmd_audio_stop();
         int v = g_volume, b = g_backlight;
         int ok = persist_load(&v, &b);
@@ -1437,6 +1449,7 @@ void ui_key(int key) {
       }
       case SYS_DEMO:
         studio_lock();
+        midi_synth_stop();
         pmd_audio_stop();
         studio_demo_song();
         studio_sync_song();
@@ -1447,6 +1460,7 @@ void ui_key(int key) {
         break;
       case SYS_SONG:
         studio_lock();
+        midi_synth_stop();
         pmd_audio_stop();
         studio_song_fracture();
         studio_unlock();

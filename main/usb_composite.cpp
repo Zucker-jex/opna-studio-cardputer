@@ -10,6 +10,7 @@
 #include "tinyusb_default_config.h"
 #include "class/cdc/cdc_device.h"
 #include "class/midi/midi_device.h"
+#include "midi_synth.h"
 
 static const char *TAG = "usb";
 
@@ -122,6 +123,7 @@ static void midi_task(void *) {
         if (cin == 0x08 || cin == 0x09 || cin == 0x0a ||
             cin == 0x0b || cin == 0x0e) {
           ESP_LOGI(TAG, "MIDI %02X %02X %02X", packet[1], packet[2], packet[3]);
+          midi_synth_event(packet[1], packet[2], packet[3]);
         }
       }
     }
