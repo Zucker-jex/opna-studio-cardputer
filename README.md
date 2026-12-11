@@ -30,8 +30,8 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 
 ```text
 ESP-IDF 5.5.6 / esp32s3
-App:    974 688 B (0xEDF60)
-Merged: 1 040 224 B (0xFDF60)
+App:    975 680 B (0xEE340)
+Merged: 1 041 216 B (0xFE340)
 ```
 
 > 原有双屏、音频、键盘、SEQ/MIX/SYS、存档和 MIDI 已在开发样机验证。
@@ -182,6 +182,7 @@ PC 会看到两个接口。当前固件：
 - CC64 Sustain、CC120/123 All Sound/Notes Off；
 - Program Change 选择现有 8 个 OPNA patch；
 - PC 上位机增加 Send program / Test BD；
+- quick_test 自动测试 Pitch Bend / CC7 / CC10；
 - 日志不再走 USB Serial/JTAG，而走 CDC。
 
 因为 UART 43/44 没有引出，调试/烧录注意：

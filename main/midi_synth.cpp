@@ -28,6 +28,9 @@ struct MidiSynth {
   struct MidiVoice ssg[3];
   uint8_t patch[16];
   uint8_t volume[16];
+  uint8_t expression[16];
+  uint8_t pan[16];
+  int16_t bend[16];
   uint8_t sustain[16];
   uint32_t age;
   volatile int active;
@@ -69,19 +72,90 @@ static void fm_key(int ch, int on) {
   opna_writereg(&S.opna, 0x28, (on ? 0xF0u : 0x00u) | b | c);
 }
 
-static void fm_freq(int ch, int note) {
+static void fm_freq(int ch, int note, int bend) {
   if (note < 0) note = 0;
   if (note > 127) note = 127;
   unsigned b = ch >= 3 ? 0x100u : 0u, c = (unsigned)ch % 3u;
-  unsigned blk = studio_note_blk[note], fnum = studio_note_fnum[note];
-  opna_writereg(&S.opna, 0xA4u + b + c, (blk << 3) | (fnum >> 8));
-  opna_writereg(&S.opna, 0xA0u + b + c, fnum & 0xff);
+  int blk = studio_note_blk[note];
+  int fnum = studio_note_fnum[note];
+  /* ±8192 bend is about ±2 semitones; use a 12.2% fnum shift. */
+  fnum += (bend * fnum) / 65536;
+  while (fnum > 2047 && blk < 7) { fnum = (fnum + 1) >> 1; blk++; }
+  if (fnum < 1) fnum = 1;
+  if (fnum > 2047) fnum = 2047;
+  opna_writereg(&S.opna, 0xA4u + b + c, ((unsigned)blk << 3) | ((unsigned)fnum >> 8));
+  opna_writereg(&S.opna, 0xA0u + b + c, (unsigned)fnum & 0xff);
 }
 
-static void fm_note_on(int ch, int note, int vel, int patch) {
+static unsigned pan_bits(uint8_t pan) {
+  if (pan < 32) return 0x80;
+  if (pan > 96) return 0x40;
+  return 0xC0;
+}
+
+static int effective_vel(const struct MidiVoice *v) {
+  int vel = (v->vel * S.volume[v->ch]) / 127;
+  vel = (vel * S.expression[v->ch]) / 127;
+  return vel < 1 ? 1 : vel;
+}
+
+static void fm_apply_volume(int vi) {
+  const struct MidiVoice *v = &S.fm[vi];
+  const struct st_patch *p = &st_patches[v->patch % ST_PATCHES];
+  int att = (127 - effective_vel(v)) * 48 / 127;
+  unsigned b = vi >= 3 ? 0x100u : 0u, c = (unsigned)vi % 3u;
+  for (int s = 0; s < 4; s++) {
+    int tl = p->op[s].tl + ((st_patch_carriers(p->alg) & (1u << s)) ? att : 0);
+    if (tl > 127) tl = 127;
+    opna_writereg(&S.opna, 0x40u + b + c + 4u * (unsigned)s, (unsigned)tl);
+  }
+}
+
+static void fm_apply_pan(int vi) {
+  unsigned b = vi >= 3 ? 0x100u : 0u, c = (unsigned)vi % 3u;
+  opna_writereg(&S.opna, 0xB4u + b + c,
+                pan_bits(S.pan[S.fm[vi].ch]));
+}
+
+static void ssg_freq(int ch, int note, int bend) {
+  int tp = studio_note_ssg[note < 0 ? 0 : (note > 127 ? 127 : note)];
+  tp -= (bend * tp) / 65536;
+  if (tp < 1) tp = 1;
+  if (tp > 4095) tp = 4095;
+  opna_writereg(&S.opna, 0x00u + 2u * (unsigned)ch, (unsigned)tp & 0xff);
+  opna_writereg(&S.opna, 0x01u + 2u * (unsigned)ch, ((unsigned)tp >> 8) & 0x0f);
+}
+
+static void ssg_apply_volume(int vi) {
+  const struct MidiVoice *v = &S.ssg[vi];
+  int vol = (effective_vel(v) * 15) / 127;
+  if (vol < 1) vol = 1;
+  opna_writereg(&S.opna, 0x08u + (unsigned)vi, (unsigned)vol);
+}
+
+static void apply_volume_channel(int ch) {
+  for (int i = 0; i < 6; i++)
+    if (S.fm[i].active && S.fm[i].ch == ch) fm_apply_volume(i);
+  for (int i = 0; i < 3; i++)
+    if (S.ssg[i].active && S.ssg[i].ch == ch) ssg_apply_volume(i);
+}
+
+static void apply_pan_channel(int ch) {
+  for (int i = 0; i < 6; i++)
+    if (S.fm[i].active && S.fm[i].ch == ch) fm_apply_pan(i);
+}
+
+static void apply_bend_channel(int ch) {
+  for (int i = 0; i < 6; i++)
+    if (S.fm[i].active && S.fm[i].ch == ch) fm_freq(i, S.fm[i].note, S.bend[ch]);
+  for (int i = 0; i < 3; i++)
+    if (S.ssg[i].active && S.ssg[i].ch == ch) ssg_freq(i, S.ssg[i].note, S.bend[ch]);
+}
+
+static void fm_note_on(int ch, int note, int vel, int patch, int bend) {
   fm_key(ch, 0);
   fm_patch_write(ch, patch);
-  fm_freq(ch, note);
+  fm_freq(ch, note, bend);
   const struct st_patch *p = &st_patches[patch % ST_PATCHES];
   int att = (127 - vel) * 48 / 127;
   unsigned b = ch >= 3 ? 0x100u : 0u, c = (unsigned)ch % 3u;
@@ -93,13 +167,10 @@ static void fm_note_on(int ch, int note, int vel, int patch) {
   fm_key(ch, 1);
 }
 
-static void ssg_note_on(int ch, int note, int vel) {
-  unsigned tp = studio_note_ssg[note < 0 ? 0 : (note > 127 ? 127 : note)];
-  int vol = (vel * 15) / 127;
-  if (vol < 1) vol = 1;
-  opna_writereg(&S.opna, 0x00u + 2u * (unsigned)ch, tp & 0xff);
-  opna_writereg(&S.opna, 0x01u + 2u * (unsigned)ch, (tp >> 8) & 0x0f);
-  opna_writereg(&S.opna, 0x08u + (unsigned)ch, (unsigned)vol);
+static void ssg_note_on(int ch, int note, int vel, int bend) {
+  (void)vel;
+  ssg_freq(ch, note, bend);
+  opna_writereg(&S.opna, 0x08u + (unsigned)ch, 1);
 }
 
 static void ssg_off(int ch) {
@@ -149,11 +220,11 @@ static void note_on(uint8_t ch, uint8_t note, uint8_t vel) {
   if (ch >= 6) use_ssg = 1;
   if (!use_ssg) {
     v = alloc_voice(S.fm, 6);
-    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = S.patch[ch]; fm_note_on((int)(v - S.fm), note, vel, S.patch[ch]); }
+    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = S.patch[ch]; fm_note_on((int)(v - S.fm), note, vel, S.patch[ch], S.bend[ch]); fm_apply_volume((int)(v - S.fm)); fm_apply_pan((int)(v - S.fm)); }
   }
   if (!v) {
     v = alloc_voice(S.ssg, 3);
-    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = 0; ssg_note_on((int)(v - S.ssg), note, vel); }
+    if (v) { v->active = 1; v->sustained = 0; v->note = note; v->vel = vel; v->ch = ch; v->patch = 0; ssg_note_on((int)(v - S.ssg), note, vel, S.bend[ch]); ssg_apply_volume((int)(v - S.ssg)); }
   }
 }
 
@@ -192,11 +263,26 @@ static void handle(const struct MidiEvent &e) {
       }
     } else if (e.d1 == 120 || e.d1 == 123) {
       all_notes_off();
+    } else if (e.d1 == 7) {
+      S.volume[ch] = e.d2;
+      apply_volume_channel(ch);
+    } else if (e.d1 == 11) {
+      S.expression[ch] = e.d2;
+      apply_volume_channel(ch);
+    } else if (e.d1 == 10) {
+      S.pan[ch] = e.d2;
+      apply_pan_channel(ch);
     }
     break;
   case 0xC0:
     S.patch[ch] = e.d1 % ST_PATCHES;
     break;
+  case 0xE0: {
+    int value = ((int)e.d2 << 7) | e.d1;
+    S.bend[ch] = (int16_t)(value - 8192);
+    apply_bend_channel(ch);
+    break;
+  }
   default: break;
   }
 }
@@ -206,7 +292,13 @@ void midi_synth_init(void) {
   opna_reset(&S.opna);
   opna_writereg(&S.opna, 0x07, 0x38);  /* SSG A/B/C tone on, noise off */
   opna_writereg(&S.opna, 0x11, 0x3f);  /* rhythm total level: loud */
-  for (int i = 0; i < 16; i++) S.patch[i] = (uint8_t)(i % ST_PATCHES);
+  for (int i = 0; i < 16; i++) {
+    S.patch[i] = (uint8_t)(i % ST_PATCHES);
+    S.volume[i] = 127;
+    S.expression[i] = 127;
+    S.pan[i] = 64;
+    S.bend[i] = 0;
+  }
   s_q = xQueueCreate(128, sizeof(struct MidiEvent));
 }
 
@@ -249,6 +341,9 @@ void midi_synth_stop(void) {
   memset(S.fm, 0, sizeof(S.fm));
   memset(S.ssg, 0, sizeof(S.ssg));
   memset(S.sustain, 0, sizeof(S.sustain));
+  for (int i = 0; i < 16; i++) {
+    S.volume[i] = 127; S.expression[i] = 127; S.pan[i] = 64; S.bend[i] = 0;
+  }
   S.age = 0;
   opna_reset(&S.opna);
 }
