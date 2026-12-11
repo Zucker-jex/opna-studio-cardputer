@@ -92,6 +92,9 @@ struct Host {
     bool pianoDrag = false;
     uint32_t pianoStart = 0, pianoEnd = 0;
     int pianoPitch = 60;
+    bool previewActive = false;
+    int previewPitch = -1;
+    int previewCh = -1;
     std::vector<Project> undoStack;
 
     HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
@@ -423,6 +426,31 @@ struct Host {
         return std::max(0, std::min(127, p));
     }
 
+    void previewOff() {
+        if (previewActive && previewCh >= 0 && previewPitch >= 0) {
+            sendMsg((BYTE)(0x80 | previewCh), (BYTE)previewPitch, 0);
+        }
+        previewActive = false;
+        previewPitch = -1;
+        previewCh = -1;
+        invalidate();
+    }
+
+    void previewOn(int pitch) {
+        if (project.tracks.empty() || pitch < 0 || pitch > 127) return;
+        previewOff();
+        Track& t = project.tracks[std::max(0, std::min(selected, (int)project.tracks.size() - 1))];
+        int target = t.target > 0 ? t.target : 1;
+        int ch = target - 1;
+        if (ch < 0 || ch > 15) return;
+        if (t.program >= 0) sendMsg((BYTE)(0xc0 | ch), (BYTE)t.program, 0);
+        sendMsg((BYTE)(0x90 | ch), (BYTE)pitch, (BYTE)std::max(1, std::min(127, editVel)));
+        previewActive = true;
+        previewPitch = pitch;
+        previewCh = ch;
+        invalidate();
+    }
+
     void drawPiano(HDC dc) {
         int top = arrTop(), tt = trackTop(), bottom = streamTop();
         fill(dc, 0, top, width, bottom - top, BG);
@@ -446,7 +474,9 @@ struct Host {
             int y = pitchY(p);
             if (y + pianoNoteH < tt || y > bottom) continue;
             bool black = (p % 12 == 1 || p % 12 == 3 || p % 12 == 6 || p % 12 == 8 || p % 12 == 10);
-            fill(dc, 4, y, 80, (int)pianoNoteH, black ? PANEL2 : RGB(28, 35, 55));
+            COLORREF keyCol = (previewActive && previewPitch == p)
+                ? GOLD : (black ? PANEL2 : RGB(28, 35, 55));
+            fill(dc, 4, y, 80, (int)pianoNoteH, keyCol);
             fill(dc, 0, y + (int)pianoNoteH - 1, 84, 1, LINE);
             if (p % 12 == 0) {
                 char b[8]; std::snprintf(b, sizeof(b), "C%d", p / 12 - 1);
@@ -819,6 +849,7 @@ struct Host {
 
     void pausePlay() {
         if (!playing) return;
+        previewOff();
         cursorSec = currentSec();
         stopWorker();
         paused = true;
@@ -1196,6 +1227,7 @@ struct Host {
                 case CMD_BPMDOWN: setBpm((int)(project.bpm() + 0.5) - 1); break;
                 case CMD_BPMUP: setBpm((int)(project.bpm() + 0.5) + 1); break;
                 case CMD_VIEW:
+                    previewOff();
                     pianoView = !pianoView;
                     scrollX = 0;
                     scrollY = pianoView ? (int)((127 - 60) * pianoNoteH) : 0;
@@ -1216,6 +1248,11 @@ struct Host {
         }
         if (project.tracks.empty()) return;
         if (pianoView) {
+            if (x < viewLeft() && y >= trackTop() && y < streamTop()) {
+                previewOn(pitchAtY(y));
+                SetCapture(hwnd);
+                return;
+            }
             if (x >= viewLeft() && y >= trackTop() && y < streamTop()) {
                 uint32_t tick = quantTick(tickAtX(x));
                 int pitch = pitchAtY(y);
@@ -1254,6 +1291,11 @@ struct Host {
     }
 
     void onLeftUp() {
+        if (previewActive) {
+            previewOff();
+            ReleaseCapture();
+            return;
+        }
         if (pianoDrag) {
             pianoDrag = false;
             ReleaseCapture();
@@ -1304,6 +1346,9 @@ struct Host {
         } else if (dragging) {
             rangeEnd = tickAtX(x);
             invalidate();
+        } else if (previewActive) {
+            int p = pitchAtY(y);
+            if (p != previewPitch && x < viewLeft()) previewOn(p);
         } else if (pianoDrag) {
             uint32_t t = quantTick(tickAtX(x));
             pianoEnd = std::max(pianoStart + (uint32_t)project.tpb / 4, t);
