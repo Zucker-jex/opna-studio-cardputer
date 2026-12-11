@@ -46,11 +46,13 @@ class Track:
     solo: bool = False
     color: str = GOLD
     clips: list = field(default_factory=list)
+    overrides: list = field(default_factory=list)
 
 
 class Project:
     def __init__(self, path):
         self.mf = mido.MidiFile(path)
+        self.path = path
         self.tpb = self.mf.ticks_per_beat
         self.tracks = []
         self.tempos = [(0, 500000)]
@@ -129,20 +131,84 @@ class Project:
             if c:
                 used.add(c)
 
+    def target_at(self, t, tick):
+        for start, end, target in reversed(t.overrides):
+            if start <= tick < end:
+                return target
+        return t.target
+
+    def targets_for(self, t):
+        """Pair note-on/off so a segment override cannot orphan a note-off."""
+        open_notes = {}
+        out = []
+        for tick, m in t.msgs:
+            if m.type == "note_on" and m.velocity:
+                target = self.target_at(t, tick)
+                open_notes.setdefault((m.channel, m.note), []).append(target)
+            elif m.type == "note_off" or (m.type == "note_on" and not m.velocity):
+                q = open_notes.get((m.channel, m.note))
+                target = q.pop(0) if q else self.target_at(t, tick)
+            else:
+                target = self.target_at(t, tick)
+            out.append((tick, m, target))
+        return out
+
     def active(self, t):
         solo = any(x.solo for x in self.tracks)
-        return not t.mute and (not solo or t.solo) and t.target != 0
+        return not t.mute and (not solo or t.solo)
 
     def events(self):
         ev = []
         for i, t in enumerate(self.tracks):
             if not self.active(t):
                 continue
-            for tick, m in t.msgs:
+            for tick, m, target in self.targets_for(t):
                 if m.type in ("note_on", "note_off", "polytouch", "control_change",
-                              "program_change", "aftertouch", "pitchwheel"):
-                    ev.append((self.sec(tick), i, m.copy(channel=t.target - 1)))
+                              "program_change", "aftertouch", "pitchwheel") and target:
+                    ev.append((self.sec(tick), i, m.copy(channel=target - 1)))
         return sorted(ev, key=lambda x: (x[0], x[1]))
+
+    def max_tick(self):
+        return max((t.end for t in self.tracks), default=self.tpb * 4)
+
+    def tick_at_seconds(self, sec):
+        lo, hi = 0, self.max_tick()
+        for _ in range(24):
+            mid = (lo + hi) // 2
+            if self.sec(mid) < sec:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
+
+    def save(self, path):
+        out = mido.MidiFile(type=1, ticks_per_beat=self.tpb)
+        tempo = mido.MidiTrack()
+        out.tracks.append(tempo)
+        last = 0
+        for tick, tpo in self.tempos:
+            tempo.append(mido.MetaMessage("set_tempo", tempo=tpo, time=max(0, tick - last)))
+            last = tick
+        tempo.append(mido.MetaMessage("end_of_track", time=0))
+        for t in self.tracks:
+            tr = mido.MidiTrack()
+            out.tracks.append(tr)
+            tr.append(mido.MetaMessage("track_name", name=t.name, time=0))
+            last = 0
+            for tick, m, target in self.targets_for(t):
+                if m.type not in ("note_on", "note_off", "polytouch", "control_change",
+                                  "program_change", "aftertouch", "pitchwheel"):
+                    continue
+                if not target:
+                    continue
+                mm = m.copy(channel=target - 1)
+                mm.time = max(0, tick - last)
+                tr.append(mm)
+                last = tick
+            tr.append(mido.MetaMessage("end_of_track", time=0))
+        out.save(path)
+        self.path = path
+        return path
 
     def make_clips(self, t):
         spans = []
@@ -200,6 +266,10 @@ class App:
         self.timevar = tk.StringVar(value="00:00.000")
         self.bpmvar = tk.StringVar(value="-- BPM")
         self.selected = 0
+        self.range_start = None
+        self.range_end = None
+        self.range_track = 0
+        self.drag_start = None
         self._style()
         self._ui()
         self.refresh()
@@ -258,6 +328,8 @@ class App:
         ttk.Button(top, text="STOP", command=self.stop).pack(side="right", padx=3)
         ttk.Button(top, text="ALL OFF", command=self.alloff).pack(side="right", padx=3)
         ttk.Button(top, text="IMPORT MIDI", command=self.import_file).pack(side="right", padx=(10, 3))
+        ttk.Button(top, text="SAVE AS", command=self.save_as).pack(side="right", padx=3)
+        ttk.Button(top, text="SAVE", command=self.save).pack(side="right", padx=3)
         ttk.Button(top, text="AUTO MAP", command=self.auto).pack(side="right", padx=3)
 
         tk.Frame(self.r, bg=GOLD, height=2).pack(fill="x")
@@ -300,7 +372,11 @@ class App:
         self.hbar.grid(row=2, column=0, sticky="ew")
         self.timeline.configure(yscrollcommand=self._on_yview, xscrollcommand=self._on_xview)
         self.header.bind("<Button-1>", self.on_header_click)
-        self.timeline.bind("<Button-1>", self.on_timeline_click)
+        self.timeline.bind("<ButtonPress-1>", self.on_tl_press)
+        self.timeline.bind("<B1-Motion>", self.on_tl_drag)
+        self.timeline.bind("<ButtonRelease-1>", self.on_tl_release)
+        self.timeline.bind("<Button-3>", self.on_tl_right)
+        self.header.bind("<Button-3>", self.on_header_right)
         for w in (self.timeline, self.header):
             w.bind("<MouseWheel>", self.on_wheel)
 
@@ -318,7 +394,12 @@ class App:
     # ------------------------------------------------------------- scrolling
     def _yset(self, *args):
         self.timeline.yview(*args)
-        self.header.yview(*args)
+        self.sync_header()
+
+    def sync_header(self):
+        first, last = self.timeline.yview()
+        self.vbar.set(first, last)
+        self.header.yview_moveto(first)
 
     def _on_yview(self, first, last):
         self.vbar.set(first, last)
@@ -480,7 +561,9 @@ class App:
         self.ruler.configure(scrollregion=(0, 0, self.total_w, self.RULER_H))
         self.draw_ruler()
         self.draw_tracks()
+        self.draw_range()
         self.draw_playhead()
+        self.sync_header()
 
     @property
     def total_h(self):
@@ -559,6 +642,14 @@ class App:
                             self.timeline.create_line(nx1, ny, nx2, ny, fill=TEXT)
                     self.timeline.create_text(x1 + 4, y + 7, text=T2L.get(t.target, "OFF"),
                                               fill=BG, anchor="nw", font=("Consolas", 8))
+            for (s0, e0, target) in t.overrides:
+                x1 = self.p.sec(s0) * self.PPS + 8
+                x2 = self.p.sec(e0) * self.PPS + 8
+                self.timeline.create_rectangle(x1, y + 4, x2, y + self.ROW_H - 4,
+                                               outline=CYAN, width=1, dash=(3, 2))
+                self.timeline.create_text(max(x1 + 2, 6), y + self.ROW_H - 13,
+                                          text=T2L.get(target, "OFF"), fill=CYAN,
+                                          anchor="sw", font=("Consolas", 7))
             if i == self.selected:
                 self.timeline.create_rectangle(0, y, w, y + self.ROW_H,
                                                outline=GOLD, width=1)
@@ -572,6 +663,141 @@ class App:
             x = self.p.sec(tick) * self.PPS + 8
             self.timeline.create_line(x, y, x, y + self.ROW_H,
                                       fill="#171D30" if (tick // tpb) % 4 else LINE)
+
+    def draw_range(self):
+        if self.range_start is None or self.range_end is None or not self.p:
+            return
+        a, b = sorted((self.range_start, self.range_end))
+        x1 = self.p.sec(a) * self.PPS + 8
+        x2 = self.p.sec(b) * self.PPS + 8
+        y1 = self.range_track * self.ROW_H
+        self.timeline.create_rectangle(x1, y1 + 2, x2, y1 + self.ROW_H - 2,
+                                       outline=GOLD, width=2, dash=(4, 3), tags="range")
+
+    def tick_at_x(self, x):
+        sec = max(0.0, (x - 8) / self.PPS)
+        return self.p.tick_at_seconds(sec) if self.p else 0
+
+    def clear_range(self):
+        self.range_start = self.range_end = None
+        self.drag_start = None
+        self.redraw()
+
+    def on_tl_press(self, e):
+        if not self.p:
+            return
+        y = self.timeline.canvasy(e.y)
+        self.range_track = max(0, min(len(self.p.tracks) - 1, int(y // self.ROW_H)))
+        self.select_track(self.range_track)
+        self.drag_start = self.tick_at_x(self.timeline.canvasx(e.x))
+        self.range_start = self.range_end = self.drag_start
+
+    def on_tl_drag(self, e):
+        if self.drag_start is None:
+            return
+        tick = self.tick_at_x(self.timeline.canvasx(e.x))
+        self.range_start = min(self.drag_start, tick)
+        self.range_end = max(self.drag_start, tick)
+        self.redraw()
+
+    def on_tl_release(self, e):
+        if self.drag_start is None:
+            return
+        if self.range_end is None or abs(self.range_end - self.range_start) < self.p.tpb // 8:
+            self.range_start = self.range_end = None
+        self.drag_start = None
+        self.redraw()
+
+    def on_header_right(self, e):
+        if not self.p:
+            return
+        y = self.header.canvasy(e.y)
+        i = max(0, min(len(self.p.tracks) - 1, int(y // self.ROW_H)))
+        self.select_track(i)
+        self.context_menu(i, e.x_root, e.y_root, range_mode=False)
+
+    def on_tl_right(self, e):
+        if not self.p:
+            return
+        y = self.timeline.canvasy(e.y)
+        i = max(0, min(len(self.p.tracks) - 1, int(y // self.ROW_H)))
+        self.select_track(i)
+        self.range_track = i
+        if self.range_start is None:
+            tick = self.tick_at_x(self.timeline.canvasx(e.x))
+            for (s0, e0, _notes) in self.p.tracks[i].clips:
+                if s0 <= tick < e0:
+                    self.range_start, self.range_end = s0, e0
+                    break
+        self.context_menu(i, e.x_root, e.y_root,
+                          range_mode=(self.range_start is not None))
+
+    def context_menu(self, track_i, x, y, range_mode):
+        m = tk.Menu(self.r, tearoff=0, bg=PANEL, fg=TEXT,
+                    activebackground=PANEL2, activeforeground=WHITE)
+        if range_mode:
+            a, b = sorted((self.range_start, self.range_end or self.range_start))
+            for label, target in TARGETS:
+                m.add_command(label=f"RANGE {a}..{b} -> {label}", command=lambda t=target: self.assign_range(t))
+            m.add_separator()
+        for label, target in TARGETS:
+            m.add_command(label=f"TRACK -> {label}", command=lambda t=target: self.assign_track(t))
+        m.add_separator()
+        m.add_command(label="MUTE", command=lambda: self.toggle_mute(track_i))
+        m.add_command(label="SOLO", command=lambda: self.toggle_solo(track_i))
+        m.add_separator()
+        m.add_command(label="SAVE AS...", command=self.save_as)
+        m.tk_popup(x, y)
+
+    def assign_range(self, target):
+        if not self.p or self.range_start is None or self.range_end is None:
+            return
+        a, b = sorted((self.range_start, self.range_end))
+        t = self.p.tracks[self.range_track]
+        t.overrides.append((a, b, target))
+        self.range_start = self.range_end = None
+        self.redraw()
+        self.status.set(f"RANGE {t.name} {a}..{b} -> {T2L.get(target, 'OFF')}")
+
+    def assign_track(self, target):
+        t = self.selected_track()
+        if not t:
+            return
+        t.target = target
+        self.target.set(T2L.get(target, "OFF"))
+        self.redraw()
+        self.status.set(f"TRACK {t.name} -> {T2L.get(target, 'OFF')}")
+
+    def toggle_mute(self, i):
+        t = self.p.tracks[i]
+        t.mute = not t.mute
+        self.redraw()
+
+    def toggle_solo(self, i):
+        t = self.p.tracks[i]
+        t.solo = not t.solo
+        self.redraw()
+
+    def save_as(self):
+        if not self.p:
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".mid",
+                                            filetypes=[("MIDI", "*.mid"), ("All", "*.*")])
+        if not path:
+            return
+        self.save_to(path)
+
+    def save(self):
+        if not self.p:
+            return
+        self.save_to(self.p.path)
+
+    def save_to(self, path):
+        try:
+            self.p.save(path)
+            self.status.set("SAVED " + path)
+        except Exception as e:
+            messagebox.showerror("Save failed", str(e))
 
     def draw_playhead(self):
         self.timeline.delete("playhead")

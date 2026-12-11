@@ -25,11 +25,21 @@ Workflow:
 OFF   FM1 FM2 FM3 FM4 FM5 FM6   SSG1 SSG2 SSG3   DRM
 ```
 
-5. `APPLY` stores that mapping.
-6. `MUTE` / `SOLO` choose which tracks play.
-7. `AUTO MAP` distributes tracks across the ten board channels.
-8. `PLAY` streams the mapped tracks to USB-MIDI; the red playhead moves over
-   the arrangement; `STOP` and `ALL OFF` silence the board.
+5. `APPLY` stores that mapping; `MUTE` / `SOLO` choose what plays.
+6. `AUTO MAP` distributes tracks across the ten board channels.
+7. Edit a section's channel:
+   - drag on the timeline to select a tick range, or
+   - right-click a clip to select the whole clip,
+   - choose `RANGE ... -> FM1..DRM` from the context menu.
+   Segment overrides are shown as cyan dashed boxes and labelled with their
+   target.
+8. Right-click a track header for a whole-track target menu, MUTE/SOLO, or
+   `SAVE AS...`.
+9. `SAVE` writes back to the imported file; `SAVE AS` writes a new `.mid`.
+   Note-on/off pairs inside a segment keep the same target even if the note
+   ends outside the selected range.
+10. `PLAY` streams the mapped tracks to USB-MIDI; the red playhead moves over
+    the arrangement; `STOP` and `ALL OFF` silence the board.
 
 The bottom `PLAYBACK STREAM` pane shows every event as source track, target,
 source channel and note/CC data, so each mapped track's stream is visible.
