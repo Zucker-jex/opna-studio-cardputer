@@ -193,14 +193,24 @@ PC 会看到两个接口。当前固件：
 - CDC 控制台是 `OPNA Studio Console`；
 - MIDI 端口是 `OPNA Studio MIDI`。
 
-PC 工具：
+PC 上位机：
 
 ```text
-tools/pc_host/opna_host.py
+tools/pc_host/opna_studio_host.py   # 主上位机：导入 MIDI + 音轨映射
+tools/pc_host/opna_host.py          # 旧版测试/CDC 工具
+tools/pc_host/quick_test.py         # 固件自动回归
 tools/pc_host/requirements.txt
 ```
 
-安装依赖后运行，选择 MIDI 输出和 CDC 串口，即可用 PC 键盘发送测试音符并查看板端日志。
+主上位机支持导入标准 `.mid` 或本项目导出的 `.mid`，逐轨映射到
+`FM1-6 / SSG1-3 / DRM`，并支持 MUTE/SOLO。标准 MIDI 超出板载音轨时，
+多出的轨道默认 `OFF`，可手动选择要播放的源轨道。
+
+```bash
+cd tools/pc_host
+python -m pip install -r requirements.txt
+python opna_studio_host.py
+```
 
 ### 配色文件
 
