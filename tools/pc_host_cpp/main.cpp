@@ -52,7 +52,7 @@ static const int STATUS_H = 22;
 
 enum {
     CMD_OPEN = 100, CMD_SAVE, CMD_SAVEAS, CMD_AUTOMAP, CMD_PLAY,
-    CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_MUTE, CMD_SOLO,
+    CMD_PAUSE, CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_MUTE, CMD_SOLO,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
     CMD_DEV_BASE = 2000
@@ -97,6 +97,9 @@ struct Host {
 
     std::atomic<bool> playing{false};
     std::atomic<bool> stopFlag{false};
+    bool paused = false;
+    double cursorSec = 0.0;
+    double playBaseSec = 0.0;
     std::thread worker;
     std::chrono::steady_clock::time_point playStart;
     std::string playPath;
@@ -114,6 +117,14 @@ struct Host {
     int viewW() const { return std::max(80, width - HEADER_W); }
     int viewH() const { return std::max(40, streamTop() - trackTop()); }
     double duration() const { return project.tracks.empty() ? 1.0 : project.duration(); }
+    double currentSec() const {
+        if (playing) {
+            double v = playBaseSec + std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - playStart).count();
+            return std::max(0.0, std::min(duration(), v));
+        }
+        return std::max(0.0, std::min(duration(), cursorSec));
+    }
     int totalW() const { return std::max(600, (int)(duration() * pps) + 80); }
     int totalH() const { return std::max(1, (int)(project.tracks.size() * rowH)); }
     int maxScrollX() const { return std::max(0, totalW() - viewW()); }
@@ -272,7 +283,7 @@ struct Host {
         text(dc, 150, 16, "// MIDI HOST", CYAN, fUI);
         text(dc, 270, 18, "ARRANGEMENT", DIM, fSmall);
         text(dc, 380, 15, "TIME", DIM, fSmall);
-        double sec = playing ? std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count() : 0.0;
+        double sec = currentSec();
         if (sec < 0) sec = 0;
         char tb[32], bb[32];
         std::snprintf(tb, sizeof(tb), "%02d:%06.3f", (int)(sec / 60), std::fmod(sec, 60.0));
@@ -283,7 +294,7 @@ struct Host {
         int y = 13, h = 30, x = width - 10;
         struct B { int id; const char* label; int w; };
         B bs[] = {
-            {CMD_PLAY, "PLAY", 72}, {CMD_STOP, "STOP", 72},
+            {CMD_PLAY, "PLAY", 66}, {CMD_PAUSE, "PAUSE", 72}, {CMD_STOP, "STOP", 66},
             {CMD_ALLOFF, "ALL OFF", 88}, {CMD_OPEN, "IMPORT MIDI", 118},
             {CMD_SAVEAS, "SAVE AS", 88}, {CMD_SAVE, "SAVE", 74},
             {CMD_AUTOMAP, "AUTO MAP", 94}
@@ -389,7 +400,7 @@ struct Host {
             if (i == selected) rect(dc, 0, y, width, (int)rowH, GOLD, 1);
         }
         // playhead
-        double sec = playing ? std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count() : 0.0;
+        double sec = currentSec();
         int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
         if (px >= viewLeft() && px <= width) {
             fill(dc, px, arrTop(), 1, stream - arrTop(), RED);
@@ -456,8 +467,9 @@ struct Host {
             text(dc, 12, top + 30 + i * 15, copy[n - 5 + i], TEXT, fMono);
         fill(dc, 0, height - STATUS_H, width, STATUS_H, PANEL);
         text(dc, 12, height - STATUS_H + 4, status, CYAN, fSmall);
-        std::string mode = playing ? "PLAYING" : "STOPPED";
-        textR(dc, width - 12, height - STATUS_H + 4, mode, playing ? GREEN : DIM, fSmall);
+        std::string mode = playing ? "PLAYING" : (paused ? "PAUSED" : "STOPPED");
+        textR(dc, width - 12, height - STATUS_H + 4, mode,
+              playing ? GREEN : (paused ? GOLD : DIM), fSmall);
     }
 
     void ensureBuffer() {
@@ -539,11 +551,12 @@ struct Host {
         status = "AUTO MAP";
     }
 
-    std::vector<PlayItem> buildPlay() {
+    std::vector<PlayItem> buildPlay(double baseSec) {
         std::vector<PlayItem> out;
         for (auto& e : project.playbackEvents()) {
             PlayItem p;
             p.at = project.secondsAt(e.tick);
+            if (p.at < baseSec - 1e-6) continue;
             p.track = e.track;
             p.status = e.status; p.d1 = e.d1; p.d2 = e.d2;
             p.target = e.target;
@@ -566,25 +579,64 @@ struct Host {
         return out;
     }
 
+    void haltPlayback() {
+        stopFlag = true;
+        if (worker.joinable()) worker.join();
+        playing = false;
+        allOff();
+    }
+
+    void resumeActiveNotes(double sec) {
+        uint32_t tick = project.tickAt(sec);
+        bool solo = false;
+        for (auto& x : project.tracks) solo = solo || x.solo;
+        for (auto& t : project.tracks) {
+            if (t.mute || (solo && !t.solo)) continue;
+            for (auto& e : t.events) {
+                if (e.tick > tick) break;
+                if ((e.status & 0xf0) == 0xc0) {
+                    int tgt = project.targetAt(t, e.tick);
+                    if (tgt > 0) sendMsg((BYTE)(0xc0 | (tgt - 1)), e.d1, 0);
+                }
+            }
+            for (auto& c : t.clips) {
+                if (tick < c.start || tick >= c.end) continue;
+                for (auto& n : c.notes) {
+                    if (n.start < tick && n.end > tick && n.note < 128) {
+                        int tgt = project.targetAt(t, n.start);
+                        if (tgt > 0) sendMsg((BYTE)(0x90 | (tgt - 1)), n.note, 100);
+                    }
+                }
+            }
+        }
+    }
+
     void startPlay() {
         if (project.tracks.empty()) return;
-        stopPlay();
+        haltPlayback();
         if (!openMidi()) return;
-        auto items = buildPlay();
-        if (items.empty()) { status = "NO MAPPED EVENTS"; return; }
+        double base = std::max(0.0, std::min(duration(), cursorSec));
+        auto items = buildPlay(base);
+        if (items.empty()) {
+            status = "NO MAPPED EVENTS"; paused = false; invalidate(); return;
+        }
         { std::lock_guard<std::mutex> lk(logMutex); logs.clear(); }
-        stopFlag = false; playing = true;
+        cursorSec = base;
+        playBaseSec = base;
+        stopFlag = false;
+        playing = true;
+        paused = false;
         playStart = std::chrono::steady_clock::now();
         playPath = project.path;
-        worker = std::thread([this, items]() {
+        resumeActiveNotes(base);
+        worker = std::thread([this, items, base]() {
             size_t i = 0;
             while (i < items.size() && !stopFlag) {
                 auto target = playStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double>(items[i].at));
+                    std::chrono::duration<double>(items[i].at - base));
                 while (!stopFlag && std::chrono::steady_clock::now() < target)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (stopFlag) break;
-                int hi = items[i].status & 0xf0;
                 int ch = items[i].target - 1;
                 if (ch >= 0 && ch < 16) {
                     sendMsg((BYTE)((items[i].status & 0xf0) | ch), items[i].d1, items[i].d2);
@@ -592,16 +644,54 @@ struct Host {
                 }
                 ++i;
             }
+            if (!stopFlag) {
+                cursorSec = duration();
+                paused = false;
+                status = "DONE";
+            }
             playing = false;
             PostMessageA(hwnd, WM_APP + 2, 0, 0);
         });
+        status = "PLAYING";
+        invalidate();
+    }
+
+    void pausePlay() {
+        if (!playing) return;
+        cursorSec = currentSec();
+        haltPlayback();
+        paused = true;
+        status = "PAUSED";
+        invalidate();
     }
 
     void stopPlay() {
-        stopFlag = true;
-        if (worker.joinable()) worker.join();
-        playing = false;
-        allOff();
+        haltPlayback();
+        cursorSec = 0;
+        paused = false;
+        status = "STOPPED";
+        invalidate();
+    }
+
+    void togglePlay() {
+        if (playing) pausePlay(); else startPlay();
+    }
+
+    void seekTo(double sec, bool restartIfPlaying) {
+        cursorSec = std::max(0.0, std::min(duration(), sec));
+        if (playing) {
+            if (restartIfPlaying) startPlay();
+        } else {
+            paused = false;
+            status = "SEEK";
+            invalidate();
+        }
+    }
+
+    void seekRelative(double delta) {
+        cursorSec = std::max(0.0, std::min(duration(), currentSec() + delta));
+        if (playing) startPlay();
+        else { paused = false; status = "SEEK"; invalidate(); }
     }
 
     void allOff() {
@@ -709,6 +799,12 @@ struct Host {
     }
 
     void onLeftDown(int x, int y) {
+        if (!project.tracks.empty() && x >= viewLeft() && y >= arrTop() && y < trackTop()) {
+            double sec = (x - viewLeft() + scrollX - 8) / pps;
+            seekTo(sec, false);
+            startPlay();
+            return;
+        }
         for (auto& b : buttons) {
             if (PtInRect(&b.r, {x, y})) {
                 switch (b.id) {
@@ -717,7 +813,8 @@ struct Host {
                 case CMD_SAVEAS: saveAs(); break;
                 case CMD_AUTOMAP: autoMap(); break;
                 case CMD_PLAY: startPlay(); break;
-                case CMD_STOP: stopPlay(); status = "STOPPED"; invalidate(); break;
+                case CMD_PAUSE: pausePlay(); break;
+                case CMD_STOP: stopPlay(); break;
                 case CMD_ALLOFF: allOff(); status = "ALL NOTES OFF"; invalidate(); break;
                 case CMD_DEVICE: { POINT p{x, y}; ClientToScreen(hwnd, &p); if (!devices.empty()) showDeviceMenu(p); } break;
                 case CMD_TARGET: { POINT p{x, y}; ClientToScreen(hwnd, &p); showTargetMenu(CMD_TRACK_BASE, p, false); } break;
@@ -801,9 +898,36 @@ struct Host {
     }
     void onMiddleUp() { panning = false; ReleaseCapture(); }
 
+    bool onKey(int vk) {
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (vk == VK_SPACE) { togglePlay(); return true; }
+        if (vk == VK_HOME) { seekTo(0.0, false); if (playing) startPlay(); return true; }
+        if (vk == VK_END) { seekTo(duration(), false); if (playing) startPlay(); return true; }
+        if (vk == VK_LEFT) { seekRelative(-5.0); return true; }
+        if (vk == VK_RIGHT) { seekRelative(5.0); return true; }
+        if (vk == VK_UP || vk == VK_DOWN) {
+            if (!project.tracks.empty()) selectTrack(selected + ((vk == VK_UP) ? -1 : 1));
+            return true;
+        }
+        if (ctrl && vk == 'S') { if (shift) saveAs(); else save(); return true; }
+        if (ctrl && vk == 'O') { openFile(); return true; }
+        if (ctrl && vk == 'A') { autoMap(); return true; }
+        if (!ctrl && vk == 'M' && !project.tracks.empty()) {
+            project.tracks[selected].mute = !project.tracks[selected].mute;
+            invalidate(); return true;
+        }
+        if (!ctrl && vk == 'S' && !project.tracks.empty()) {
+            project.tracks[selected].solo = !project.tracks[selected].solo;
+            invalidate(); return true;
+        }
+        if (vk == VK_ESCAPE) { stopPlay(); return true; }
+        return false;
+    }
+
     void onTimer() {
         if (!playing) return;
-        double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count();
+        double sec = currentSec();
         int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
         if (px > width - 70) {
             scrollX += viewW() / 2;
@@ -825,6 +949,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         h->width = LOWORD(lp); h->height = HIWORD(lp);
         h->updateScroll(); h->invalidate(); return 0;
     case WM_TIMER: h->onTimer(); return 0;
+    case WM_KEYDOWN:
+        if (h->onKey((int)wp)) return 0;
+        return DefWindowProcA(hwnd, msg, wp, lp);
     case WM_LBUTTONDOWN: h->onLeftDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_LBUTTONUP: h->onLeftUp(); return 0;
     case WM_MOUSEMOVE:
@@ -874,8 +1001,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->memBmp) { DeleteObject(h->memBmp); h->memBmp = nullptr; }
         if (h->memDC) { DeleteDC(h->memDC); h->memDC = nullptr; }
         PostQuitMessage(0); return 0;
-    default: return DefWindowProcA(hwnd, msg, wp, lp);
+    default: break;
     }
+    return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
@@ -916,6 +1044,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     }
     host.updateScroll();
     ShowWindow(host.hwnd, show);
+    SetFocus(host.hwnd);
     SetTimer(host.hwnd, 1, 30, nullptr);
     MSG msg;
     while (GetMessage(&msg, nullptr, 0, 0)) {

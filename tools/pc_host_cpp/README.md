@@ -28,7 +28,14 @@ Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 - `Alt + wheel`: horizontal zoom;
 - `Ctrl + wheel`: vertical zoom;
 - middle-drag: pan the arrangement;
-- `PLAY` / `STOP` / `ALL OFF`;
+- `PLAY` / `PAUSE` / `STOP` / `ALL OFF`;
+- click the time ruler to seek and play from that point;
+- `Space`: play/pause;
+- `Home` / `End`: seek start/end;
+- `Left` / `Right`: seek ±5 s;
+- `Up` / `Down`: select track;
+- `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+A`;
+- `M` mute selected, `S` solo selected, `Esc` stop;
 - MIDI device popup in the toolbar.
 
 Segment overrides are saved as channel changes in the exported MIDI. Note-on
