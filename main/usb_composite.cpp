@@ -56,7 +56,7 @@ static const char *s_str_desc[] = {
   (char[]){0x09, 0x04},
   "Zucker",
   "OPNA Studio Cardputer",
-  "OPNA-4.0",
+  "OPNA-4.1",
   "OPNA Studio Console",
   "OPNA Studio MIDI",
 };

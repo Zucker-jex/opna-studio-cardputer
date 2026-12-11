@@ -1,11 +1,11 @@
 # OPNA Studio Cardputer
 
 > **面向 M5Stack Cardputer ADV 的双屏 OPNA FM 工作站**  
-> 版本 **4.0.1** · 2026-12-12
+> 版本 **4.1** · 2026-12-12
 
 OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和像素视觉语言，移植到 Cardputer ADV 的独立项目。
 
-它不是一个简单的音频 demo：外屏 320×240 是主工作站，内屏 240×135 是演奏 HUD；支持 16 个 pattern、每轨音色、混音、双屏示波/FFT、SD 存档、MIDI 导出、USB MIDI 输入和完整键盘演奏。4.0 还提供 P2 配色的 Windows C++ 编曲上位机。
+它不是一个简单的音频 demo：外屏 320×240 是主工作站，内屏 240×135 是演奏 HUD；支持 16 个 pattern、每轨音色、混音、双屏示波/FFT、SD 存档、MIDI 导出、USB MIDI 输入和完整键盘演奏。4.1 还提供 P2 配色的 Windows C++ 编曲上位机。
 
 ---
 
@@ -41,7 +41,7 @@ Merged: 1 044 112 B (0xFEE90)
 ```
 
 > 双屏、音频、键盘、SEQ/MIX/SYS、SD 存档、PMD、USB MIDI 和 MIDI synth 已在开发样机验证。
-> v4.0.1 增加 USB 断开/长按 ESC 退出 MIDI 模式，并修复开发板 Type-0 MIDI 的单轨多通道显示。
+> v4.1 增加开发板 Type-1 分轨 MIDI 导出、USB 断开/长按 ESC 退出 MIDI 模式，并修复旧 Type-0 MIDI 的单轨多通道显示。
 > ADV 的 Stamp-S3 连接座没有引出耳机检测 GPIO，因此本项目**不实现软件自动检测**。
 > 耳机插入时由硬件 Q4 将 AMP_EN 拉低，自动关闭 NS4150B；MCU 始终把 AMP_EN 保持高。
 > SYS 的 `Output` 只是耳机音量预设，不控制这个硬件静音。
@@ -437,7 +437,7 @@ build\opna_studio_cardputer_merged.bin  (0x0)
 
 触发：
 
-- push tag `v4.0`、`4.0`（也兼容 `v*` / 数字标签）；
+- push tag `4.1`（也兼容 `v*` / 数字标签）；
 - 手动 `workflow_dispatch`（只生成 artifact，不创建 release）。
 
 流水线做两件事：
