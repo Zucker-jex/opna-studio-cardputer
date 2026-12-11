@@ -1132,6 +1132,13 @@ static void level_update(void) {
 }
 
 void studio_set_analysis(int mode) { E.analysis = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
+
+void studio_feed_analysis(const int16_t *buf, int frames) {
+  int old = E.analysis;
+  E.analysis = 2;
+  capture(buf, (unsigned)frames);
+  E.analysis = old;
+}
 void studio_vu_update(void) { if (E.analysis == 1) level_update(); }
 
 void studio_analysis_update(void) {

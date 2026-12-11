@@ -113,6 +113,7 @@ int studio_is_idle(void);
    0 = off, 1 = VU only (MIX), 2 = FFT + scope + VU (VIS).  The page switch
    calls this so the per-sample capture and FFT run only when visible. */
 void studio_set_analysis(int mode);
+void studio_feed_analysis(const int16_t *buf, int frames);
 void studio_analysis_update(void);
 void studio_vu_update(void);
 const uint8_t *studio_spectrum(void);      /* 64 bins, 0..63 */

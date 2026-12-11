@@ -3,6 +3,8 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "esp_timer.h"
+#include "midi_synth.h"
 #include "pfm/opna.h"
 #include "patches.h"
 #include "notes.h"
@@ -37,10 +39,14 @@ struct MidiSynth {
   uint8_t sustain[16];
   uint32_t age;
   volatile int active;
+  volatile int seen;
+  uint32_t last_event_us;
+  struct MidiMonitor mon;
 };
 
 static struct MidiSynth S;
 static QueueHandle_t s_q;
+static portMUX_TYPE s_mon_mux = portMUX_INITIALIZER_UNLOCKED;
 static int drum_index(int note) {
   switch (note) {
   case 36: return 0;
@@ -51,6 +57,46 @@ static int drum_index(int note) {
   case 37: return 5;
   default: return -1;
   }
+}
+
+static void mon_label(char *out, int ch, int note) {
+  static const char *const nn[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+  if (ch == 9) {
+    int d = drum_index(note);
+    static const char *const dn[6] = {"BD","SD","TP","HH","TM","RM"};
+    snprintf(out, 8, "%s", d >= 0 ? dn[d] : "--");
+  } else {
+    snprintf(out, 8, "%s%d", nn[note % 12], note / 12 - 1);
+  }
+}
+
+static void mon_on(int ch, int note, int vel) {
+  if (ch < 0) return;
+  if (ch > 9) ch = 9;
+  portENTER_CRITICAL(&s_mon_mux);
+  struct MidiMonitorRow *r = &S.mon.row[ch];
+  r->active = 1; r->note = (uint8_t)note; r->vel = (uint8_t)vel;
+  r->last_us = (uint32_t)esp_timer_get_time();
+  mon_label(r->label, ch, note);
+  snprintf(S.mon.last, sizeof(S.mon.last), "CH%d %s V%d", ch + 1, r->label, vel);
+  S.mon.serial++;
+  portEXIT_CRITICAL(&s_mon_mux);
+}
+
+static void mon_off(int ch, int note) {
+  if (ch < 0 || ch > 9) return;
+  portENTER_CRITICAL(&s_mon_mux);
+  struct MidiMonitorRow *r = &S.mon.row[ch];
+  if (r->active && r->note == (uint8_t)note) r->active = 0;
+  S.mon.serial++;
+  portEXIT_CRITICAL(&s_mon_mux);
+}
+
+static void mon_clear(void) {
+  portENTER_CRITICAL(&s_mon_mux);
+  memset(S.mon.row, 0, sizeof(S.mon.row));
+  S.mon.serial++;
+  portEXIT_CRITICAL(&s_mon_mux);
 }
 
 static void fm_patch_write(int ch, int patch) {
@@ -216,6 +262,7 @@ static struct MidiVoice *alloc_voice(struct MidiVoice *pool, int n) {
 }
 
 static void note_on(uint8_t ch, uint8_t note, uint8_t vel) {
+  mon_on(ch, note, vel);
   if (ch == 9) {
     int d = drum_index(note);
     if (d >= 0) drum_hit(d, vel);
@@ -240,6 +287,7 @@ static void note_on(uint8_t ch, uint8_t note, uint8_t vel) {
 }
 
 static void note_off(uint8_t ch, uint8_t note) {
+  if (!S.sustain[ch]) mon_off(ch, note);
   for (int i = 0; i < 6; i++) {
     if (S.fm[i].active && S.fm[i].ch == ch && S.fm[i].note == note) {
       if (S.sustain[ch]) { S.fm[i].sustained = 1; }
@@ -255,6 +303,7 @@ static void note_off(uint8_t ch, uint8_t note) {
 }
 
 static void all_notes_off(void) {
+  mon_clear();
   for (int i = 0; i < 6; i++) if (S.fm[i].active) { fm_release(i); S.fm[i].active = 0; }
   for (int i = 0; i < 3; i++) if (S.ssg[i].active) { ssg_release(i); S.ssg[i].active = 0; }
 }
@@ -271,6 +320,7 @@ static void handle(const struct MidiEvent &e) {
       if (!S.sustain[ch]) {
         for (int i = 0; i < 6; i++) if (S.fm[i].active && S.fm[i].sustained) { fm_release(i); S.fm[i].active = 0; }
         for (int i = 0; i < 3; i++) if (S.ssg[i].active && S.ssg[i].sustained) { ssg_release(i); S.ssg[i].active = 0; }
+        mon_clear();
       }
     } else if (e.d1 == 120 || e.d1 == 123) {
       all_notes_off();
@@ -340,6 +390,8 @@ int midi_synth_active(void) { return S.active; }
 
 void midi_synth_event(uint8_t status, uint8_t d1, uint8_t d2) {
   if (status >= 0xF0 || !s_q) return;
+  S.seen = 1;
+  S.last_event_us = (uint32_t)esp_timer_get_time();
   if ((status & 0xF0) == 0x90 && d2 && !S.active) {
     studio_lock();
     studio_play(0);
@@ -384,9 +436,24 @@ void midi_synth_system(uint8_t status) {
   if (status == 0xfc || status == 0xff) all_notes_off();
 }
 
+void midi_synth_monitor(struct MidiMonitor *out) {
+  if (!out) return;
+  portENTER_CRITICAL(&s_mon_mux);
+  *out = S.mon;
+  portEXIT_CRITICAL(&s_mon_mux);
+}
+
+int midi_synth_monitor_active(void) {
+  if (S.active) return 1;
+  if (!S.seen) return 0;
+  return (uint32_t)(esp_timer_get_time() - S.last_event_us) < 5000000u;
+}
+
 void midi_synth_stop(void) {
   S.active = 0;
+  S.seen = 0;
   if (s_q) xQueueReset(s_q);
+  mon_clear();
   memset(S.fm, 0, sizeof(S.fm));
   memset(S.ssg, 0, sizeof(S.ssg));
   memset(S.sustain, 0, sizeof(S.sustain));

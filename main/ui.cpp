@@ -674,9 +674,97 @@ static void draw_edit_overlay(lgfx::LovyanGFX *d) {
   text_bg(d, 34, 144, "Enter save   Backspace del   ` cancel", C_DIMMER, C_PANEL);
 }
 
+static void draw_midi_main(lgfx::LovyanGFX *d) {
+  draw_background(d, 320, 240);
+  d->fillRect(0, 0, 320, 18, C_PANEL);
+  set_font(d, 1);
+  text_bg(d, 4, 5, "OPNA STUDIO", C_GOLD, C_PANEL);
+  text_bg(d, 100, 5, "> MIDI", C_GREEN, C_PANEL);
+  text_bg(d, 154, 5, "SPECTRUM", C_CYAN, C_PANEL);
+  text_bg(d, 286, 5, "USB", C_GREEN, C_PANEL);
+  d->fillRect(0, 17, 320, 1, C_GREEN);
+
+  text(d, 8, 24, "MIDI OUTPUT / 64-BIN LOG FFT / PEAK HOLD", C_DIM);
+  const uint8_t *sp = studio_spectrum();
+  const uint8_t *pk = studio_spectrum_peak();
+  d->drawFastHLine(8, 190, 304, C_LINE);
+  for (int i = 0; i < 64; i++) {
+    int x = 8 + i * 4;
+    int h = sp[i];
+    int y = 190 - h;
+    uint16_t c = h > 52 ? C_RED : (h > 30 ? C_YELLOW : C_GREEN);
+    d->fillRect(x, y, 3, h, c);
+    int py = 190 - pk[i];
+    if (pk[i]) d->drawFastHLine(x, py, 3, C_WHITE);
+  }
+  set_font(d, 1);
+  for (int i = 0; i < 8; i++) {
+    int x = 8 + i * 38;
+    char b[8];
+    snprintf(b, sizeof(b), "%d", i * 8);
+    text(d, x, 194, b, C_DIMMER);
+  }
+
+  d->fillRect(0, 208, 320, 32, C_PANEL);
+  struct MidiMonitor mon;
+  midi_synth_monitor(&mon);
+  for (int i = 0; i < 10; i++) {
+    int x = 7 + i * 31;
+    bool on = mon.row[i].active != 0;
+    if (i == 9 && on) {
+      uint32_t now = (uint32_t)esp_timer_get_time();
+      if (now - mon.row[i].last_us > 250000u) on = false;
+    }
+    d->fillRect(x, 214, 27, 9, on ? C_PANEL2 : C_BG2);
+    d->drawRect(x, 214, 27, 9, on ? C_GOLD : C_LINE);
+    text_bg(d, x + 2, 215, st_track_name[i], on ? C_WHITE : C_DIMMER,
+            on ? C_PANEL2 : C_BG2);
+  }
+  char b[64];
+  snprintf(b, sizeof(b), "LAST %s", mon.last[0] ? mon.last : "--");
+  text_bg(d, 8, 229, b, C_CYAN, C_PANEL);
+  text_r(d, 313, 229, "MIDI MONITOR", C_DIMMER);
+}
+
+static void draw_midi_hud(lgfx::LovyanGFX *d) {
+  draw_background(d, 240, 135);
+  d->fillRect(0, 0, 240, 16, C_PANEL);
+  set_font(d, 1);
+  text_bg(d, 4, 4, "MIDI STREAM", C_GREEN, C_PANEL);
+  text_bg(d, 202, 4, "USB", C_CYAN, C_PANEL);
+  d->fillRect(0, 15, 240, 1, C_GREEN);
+  struct MidiMonitor mon;
+  midi_synth_monitor(&mon);
+  uint32_t now = (uint32_t)esp_timer_get_time();
+  for (int i = 0; i < 10; i++) {
+    int y = 18 + i * 10;
+    bool on = mon.row[i].active != 0;
+    if (i == 9 && on && now - mon.row[i].last_us > 250000u) on = false;
+    if (on) d->fillRect(0, y - 1, 240, 9, C_BG2);
+    text(d, 3, y, st_track_name[i], on ? C_WHITE : C_DIM);
+    text(d, 27, y, mon.row[i].label[0] ? mon.row[i].label : "--",
+         on ? C_GOLD : C_DIMMER);
+    char vb[8];
+    snprintf(vb, sizeof(vb), "%3d", mon.row[i].vel);
+    text(d, 57, y, vb, on ? C_CYAN : C_DIMMER);
+    int w = on ? (mon.row[i].vel * 80) / 127 : 0;
+    if (w > 0) d->fillRect(76, y + 1, w, 4, on ? C_GREEN : C_DIMMER);
+    d->drawRect(76, y + 1, 80, 4, C_LINE);
+  }
+  d->fillRect(0, 119, 240, 16, C_PANEL);
+  char b[48];
+  snprintf(b, sizeof(b), "%s", mon.last[0] ? mon.last : "MIDI READY");
+  text_bg(d, 4, 123, b, C_CYAN, C_PANEL);
+}
+
 static void draw_external() {
   lgfx::LovyanGFX *d = s_ext_cv ? (lgfx::LovyanGFX *)s_ext_cv : s_ext;
   if (!d) return;
+  if (midi_synth_monitor_active()) {
+    draw_midi_main(d);
+    if (s_ext_cv) s_ext_cv->pushSprite(0, 0);
+    return;
+  }
   draw_background(d, 320, 240);
   draw_status(d);
   draw_header(d);
@@ -696,6 +784,11 @@ static void draw_external() {
 static void draw_hud() {
   lgfx::LovyanGFX *d = s_hud_cv ? (lgfx::LovyanGFX *)s_hud_cv : s_int;
   if (!d) return;
+  if (midi_synth_monitor_active()) {
+    draw_midi_hud(d);
+    if (s_hud_cv) s_hud_cv->pushSprite(0, 0);
+    return;
+  }
   draw_background(d, 240, 135);
   d->fillRect(0, 0, 240, 16, C_PANEL);
   set_font(d, 1);
@@ -1504,7 +1597,12 @@ void ui_tick() {
     s_fps_n = 0;
     s_fps_t = now;
   }
-  if (s_page == 2) {
+  if (midi_synth_monitor_active()) {
+    studio_lock();
+    studio_set_analysis(2);
+    studio_analysis_update();
+    studio_unlock();
+  } else if (s_page == 2) {
     studio_lock();
     studio_vu_update();
     studio_unlock();
