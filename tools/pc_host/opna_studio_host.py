@@ -29,8 +29,14 @@ TRACK_COLORS = [GOLD, ORANGE, RED, PURPLE, CYAN, GREEN,
                 "#53C7E8", "#4CC6D8", "#5BC0BE", "#FF6B3D"]
 TARGETS = [("OFF",0),("FM1",1),("FM2",2),("FM3",3),("FM4",4),("FM5",5),
            ("FM6",6),("SSG1",7),("SSG2",8),("SSG3",9),("DRM",10)]
+TARGET_COLORS = {0: DIMMER, 1: GOLD, 2: ORANGE, 3: RED, 4: PURPLE,
+                 5: CYAN, 6: GREEN, 7: "#53C7E8", 8: "#4CC6D8",
+                 9: "#5BC0BE", 10: "#FF6B3D"}
 T2L = {v:k for k,v in TARGETS}
 L2T = dict(TARGETS)
+
+def target_color(target):
+    return TARGET_COLORS.get(target, DIMMER)
 
 
 @dataclass
@@ -270,6 +276,11 @@ class App:
         self.range_end = None
         self.range_track = 0
         self.drag_start = None
+        self.pan_active = False
+        self.pan_x = 0.0
+        self.pan_y = 0.0
+        self.pan_cx = 0.0
+        self.pan_cy = 0.0
         self._style()
         self._ui()
         self.refresh()
@@ -377,8 +388,12 @@ class App:
         self.timeline.bind("<ButtonRelease-1>", self.on_tl_release)
         self.timeline.bind("<Button-3>", self.on_tl_right)
         self.header.bind("<Button-3>", self.on_header_right)
-        for w in (self.timeline, self.header):
+        for w in (self.timeline, self.ruler, self.header):
             w.bind("<MouseWheel>", self.on_wheel)
+            w.bind("<Alt-MouseWheel>", self.on_zoom)
+            w.bind("<ButtonPress-2>", self.on_pan_start)
+            w.bind("<B2-Motion>", self.on_pan_move)
+            w.bind("<ButtonRelease-2>", self.on_pan_end)
 
         bottom = tk.Frame(self.r, bg=BG)
         bottom.pack(fill="x")
@@ -399,11 +414,13 @@ class App:
     def sync_header(self):
         first, last = self.timeline.yview()
         self.vbar.set(first, last)
-        self.header.yview_moveto(first)
+        total = max(1, self.total_h)
+        hh = max(1, self.header.winfo_height())
+        top = max(0.0, self.timeline.canvasy(0))
+        self.header.yview_moveto(max(0.0, min(1.0, top / max(1, total - hh))))
 
     def _on_yview(self, first, last):
-        self.vbar.set(first, last)
-        self.header.yview_moveto(first)
+        self.sync_header()
 
     def _xset(self, *args):
         self.timeline.xview(*args)
@@ -414,7 +431,56 @@ class App:
         self.ruler.xview_moveto(first)
 
     def on_wheel(self, e):
+        if e.state & (0x20000 | 0x8):
+            return self.on_zoom(e)
         self._yset("scroll", -1 if e.delta > 0 else 1, "units")
+        return "break"
+
+    def set_x_pixels(self, px):
+        total = max(1, self.total_w)
+        view = max(1, self.timeline.winfo_width())
+        f = max(0.0, min(1.0, px / max(1, total - view)))
+        self.timeline.xview_moveto(f)
+        self.ruler.xview_moveto(f)
+
+    def set_y_pixels(self, px):
+        total = max(1, self.total_h)
+        view = max(1, self.timeline.winfo_height())
+        f = max(0.0, min(1.0, px / max(1, total - view)))
+        self.timeline.yview_moveto(f)
+        self.sync_header()
+
+    def on_zoom(self, e):
+        if not self.p:
+            return "break"
+        old = self.PPS
+        factor = 1.18 if e.delta > 0 else 1 / 1.18
+        new = max(12.0, min(320.0, old * factor))
+        if abs(new - old) < 0.01:
+            return "break"
+        x = self.timeline.canvasx(e.x)
+        sec = max(0.0, (x - 8) / old)
+        self.PPS = new
+        self.redraw()
+        self.set_x_pixels(sec * new + 8 - e.x)
+        return "break"
+
+    def on_pan_start(self, e):
+        self.pan_active = True
+        self.pan_x, self.pan_y = e.x, e.y
+        self.pan_cx = self.timeline.canvasx(e.x)
+        self.pan_cy = self.timeline.canvasy(e.y)
+        return "break"
+
+    def on_pan_move(self, e):
+        if not self.pan_active:
+            return "break"
+        self.set_x_pixels(self.pan_cx - (e.x - self.pan_x))
+        self.set_y_pixels(self.pan_cy - (e.y - self.pan_y))
+        return "break"
+
+    def on_pan_end(self, _e):
+        self.pan_active = False
         return "break"
 
     # ------------------------------------------------------------------ data
@@ -598,9 +664,10 @@ class App:
             y = i * self.ROW_H
             sel = i == self.selected
             hbg = PANEL2 if sel else PANEL
+            col = target_color(t.target)
             self.header.create_rectangle(0, y, self.HEADER_W, y + self.ROW_H,
                                          fill=hbg, outline=LINE)
-            self.header.create_rectangle(0, y, 4, y + self.ROW_H, fill=t.color, outline="")
+            self.header.create_rectangle(0, y, 4, y + self.ROW_H, fill=col, outline="")
             self.header.create_text(12, y + 5, text=f"{t.index:02d}", fill=DIM,
                                     anchor="nw", font=("Consolas", 9))
             self.header.create_text(42, y + 4, text=t.name[:24], fill=TEXT,
@@ -629,7 +696,7 @@ class App:
                     x1 = self.p.sec(s) * self.PPS + 8
                     x2 = max(x1 + 3, self.p.sec(e) * self.PPS + 8)
                     self.timeline.create_rectangle(x1, y + 6, x2, y + self.ROW_H - 6,
-                                                   fill=t.color, outline=TEXT)
+                                                   fill=col, outline=TEXT)
                     # mini note pattern
                     if notes:
                         lo = min(n[2] for n in notes)
@@ -645,10 +712,12 @@ class App:
             for (s0, e0, target) in t.overrides:
                 x1 = self.p.sec(s0) * self.PPS + 8
                 x2 = self.p.sec(e0) * self.PPS + 8
+                oc = target_color(target)
                 self.timeline.create_rectangle(x1, y + 4, x2, y + self.ROW_H - 4,
-                                               outline=CYAN, width=1, dash=(3, 2))
+                                               fill=oc, stipple="gray25",
+                                               outline=oc, width=1, dash=(3, 2))
                 self.timeline.create_text(max(x1 + 2, 6), y + self.ROW_H - 13,
-                                          text=T2L.get(target, "OFF"), fill=CYAN,
+                                          text=T2L.get(target, "OFF"), fill=WHITE,
                                           anchor="sw", font=("Consolas", 7))
             if i == self.selected:
                 self.timeline.create_rectangle(0, y, w, y + self.ROW_H,

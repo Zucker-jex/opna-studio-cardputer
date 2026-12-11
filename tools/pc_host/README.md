@@ -69,3 +69,12 @@ python test_host.py
 ```
 
 Checks import, auto mapping, overflow-to-OFF, remap channel rewrite, and solo.
+
+
+## Timeline navigation
+
+- `Alt + mouse wheel`: zoom the timeline horizontally around the pointer.
+- Middle-drag: pan the whole arrangement (timeline + track headers).
+- Mouse wheel over the timeline: vertical scroll.
+- Track header and timeline use pixel-offset sync, so Cursor/clips/ruler stay aligned after scrolling.
+- Clip/header colours follow the current target (FM1-6 / SSG1-3 / DRM); segment overrides use the override target colour.
