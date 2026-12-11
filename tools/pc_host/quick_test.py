@@ -145,6 +145,43 @@ def main():
             note(out, ch, 67, 100, 0.45)
             note(out, ch, 72, 100, 0.55)
 
+        print("\n[1b] CH1 pitch bend / CC7 / CC10")
+        out.send(mido.Message("program_change", program=1, channel=0))
+        out.send(mido.Message("note_on", note=60, velocity=100, channel=0))
+        for bend in (-8192, -4096, 0, 4096, 8191):
+            out.send(mido.Message("pitchwheel", pitch=bend, channel=0))
+            time.sleep(0.22)
+        out.send(mido.Message("note_off", note=60, velocity=0, channel=0))
+        out.send(mido.Message("pitchwheel", pitch=0, channel=0))
+        for val in (30, 80, 127):
+            out.send(mido.Message("control_change", control=7, value=val, channel=0))
+            out.send(mido.Message("note_on", note=64, velocity=100, channel=0))
+            time.sleep(0.25)
+            out.send(mido.Message("note_off", note=64, velocity=0, channel=0))
+        out.send(mido.Message("control_change", control=7, value=127, channel=0))
+        for pan in (0, 64, 127):
+            out.send(mido.Message("control_change", control=10, value=pan, channel=0))
+            out.send(mido.Message("note_on", note=67, velocity=100, channel=0))
+            time.sleep(0.25)
+            out.send(mido.Message("note_off", note=67, velocity=0, channel=0))
+        out.send(mido.Message("control_change", control=10, value=64, channel=0))
+
+        print("\n[1c] CH1 modulation / aftertouch / sustain / expression")
+        out.send(mido.Message("note_on", note=72, velocity=100, channel=0))
+        for mod in (0, 64, 127):
+            out.send(mido.Message("control_change", control=1, value=mod, channel=0))
+            time.sleep(0.5)
+        for press in (0, 64, 127):
+            out.send(mido.Message("aftertouch", value=press, channel=0))
+            time.sleep(0.4)
+        out.send(mido.Message("control_change", control=64, value=127, channel=0))
+        time.sleep(0.2)
+        out.send(mido.Message("control_change", control=64, value=0, channel=0))
+        for expr in (30, 127):
+            out.send(mido.Message("control_change", control=11, value=expr, channel=0))
+            time.sleep(0.4)
+        out.send(mido.Message("note_off", note=72, velocity=0, channel=0))
+        out.send(mido.Message("control_change", control=121, value=0, channel=0))
         print("\n[3] Channel 10 drums")
         drums = [(36, "BD"), (38, "SD"), (42, "HH"), (45, "TOM"),
                  (49, "TOP"), (37, "RIM")]
@@ -153,7 +190,13 @@ def main():
             out.send(mido.Message("note_on", note=n, velocity=110, channel=9))
             time.sleep(0.22)
 
-        print("\n[4] All notes/sound off")
+        print("\n[4] Realtime transport")
+        out.send(mido.Message("start"))
+        for _ in range(24):
+            out.send(mido.Message("clock"))
+        out.send(mido.Message("stop"))
+        time.sleep(0.2)
+        print("\n[5] All notes/sound off")
         all_off(out)
         time.sleep(0.5)
     finally:

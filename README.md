@@ -182,6 +182,7 @@ PC 会看到两个接口。当前固件：
 - CC64 Sustain、CC120/123 All Sound/Notes Off；
 - Program Change 选择现有 8 个 OPNA patch；
 - PC 上位机增加 Send program / Test BD；
+- quick_test 自动测试 Pitch Bend / CC1 / Aftertouch / CC7 / CC10 / CC11 / Sustain；
 - quick_test 自动测试 Pitch Bend / CC7 / CC10；
 - 日志不再走 USB Serial/JTAG，而走 CDC。
 
