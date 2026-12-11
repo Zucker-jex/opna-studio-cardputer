@@ -56,6 +56,7 @@ struct LocalSynth::Impl {
     bool pmdReady = false;
     std::atomic<bool> pmdPlaying{false};
     std::atomic<bool> pmdPaused{false};
+    mutable std::mutex pmdMutex;
     std::vector<uint8_t> pmdFile;
     std::string pmdTitle;
 
@@ -184,6 +185,7 @@ struct LocalSynth::Impl {
 
     void fillNative(int16_t* buf, int frames) {
         if (pmdPlaying) {
+            std::lock_guard<std::mutex> lk(pmdMutex);
             if (pmdPaused || !pmd) memset(buf, 0, (size_t)frames * 2 * sizeof(int16_t));
             else pfm_player_render(pmd, buf, (size_t)frames);
         } else {
@@ -370,3 +372,11 @@ void LocalSynth::pausePmd(bool p) { impl->pausePmd(p); }
 void LocalSynth::stopPmd() { impl->stopPmd(); }
 bool LocalSynth::pmdLoaded() const { return impl->pmdReady; }
 std::string LocalSynth::pmdTitle() const { return impl->pmdTitle; }
+void LocalSynth::pmdLevels(uint8_t out[22]) const {
+    for (int i = 0; i < 22; ++i) out[i] = 0;
+    if (!impl->pmdReady || !impl->pmd) return;
+    std::lock_guard<std::mutex> lk(impl->pmdMutex);
+    struct pmd_track_view v[22];
+    pfm_player_track_snapshot_all(impl->pmd, v);
+    for (int i = 0; i < 22; ++i) out[i] = v[i].playing ? v[i].volume : 0;
+}

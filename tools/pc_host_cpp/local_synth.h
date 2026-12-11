@@ -20,6 +20,7 @@ public:
     void stopPmd();
     bool pmdLoaded() const;
     std::string pmdTitle() const;
+    void pmdLevels(uint8_t out[22]) const;
 
 private:
     struct Impl;

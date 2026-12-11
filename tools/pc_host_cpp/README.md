@@ -23,8 +23,9 @@ Output: `opna_studio_host_cpp.exe` (statically linked; no MinGW DLLs needed).
 `IMPORT PMD` (or a `.M` / `.PMD` command-line argument) loads a PMD song into
 the host. It uses the same `pmd_core` driver as the firmware, renders through
 the local OPNA engine and plays directly through `waveOut`, with no MIDI device.
-`PLAY` / `PAUSE` / `STOP` control the PMD transport; the embedded title is shown
-in the PMD panel.
+`PLAY` / `PAUSE` / `STOP` control the PMD transport; the embedded Shift-JIS
+title is converted to Unicode for display, and the PMD panel shows a live
+22-channel spectrum/peak meter.
 
 ## Local OPNA synth
 

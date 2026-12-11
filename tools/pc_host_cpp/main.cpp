@@ -63,6 +63,21 @@ enum {
     CMD_DEV_BASE = 2000
 };
 
+static std::wstring mbToWide(const std::string& in, UINT cp) {
+    if (in.empty()) return L"";
+    int n = MultiByteToWideChar(cp, 0, in.data(), (int)in.size(), nullptr, 0);
+    if (n <= 0) {
+        std::wstring out;
+        for (unsigned char c : in) out.push_back(c < 0x80 ? (wchar_t)c : L'?');
+        return out;
+    }
+    std::wstring out((size_t)n, L'\0');
+    MultiByteToWideChar(cp, 0, in.data(), (int)in.size(), &out[0], n);
+    return out;
+}
+static std::wstring sjisToWide(const std::string& s) { return mbToWide(s, 932); }
+static std::wstring acpToWide(const std::string& s) { return mbToWide(s, CP_ACP); }
+
 struct Button { RECT r; int id; std::string text; };
 
 struct PlayItem {
@@ -98,11 +113,13 @@ struct Host {
     int previewCh = -1;
     bool pmdLoaded = false;
     std::string pmdPath, pmdTitle;
+    std::wstring pmdTitleW, pmdPathW;
+    int pmdPeak[22]{};
     double pmdAccum = 0.0;
     std::chrono::steady_clock::time_point pmdStart;
     std::vector<Project> undoStack;
 
-    HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
+    HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr, fJp = nullptr;
     HDC memDC = nullptr;
     HBITMAP memBmp = nullptr;
     int memW = 0, memH = 0;
@@ -184,10 +201,13 @@ struct Host {
         fMono = CreateFontA(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                             FF_DONTCARE, "Consolas");
+        fJp = CreateFontW(-19, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                          FF_DONTCARE, L"Yu Gothic UI");
     }
 
     void destroyFonts() {
-        DeleteObject(fSmall); DeleteObject(fUI); DeleteObject(fBold); DeleteObject(fMono);
+        DeleteObject(fSmall); DeleteObject(fUI); DeleteObject(fBold); DeleteObject(fMono); DeleteObject(fJp);
     }
 
     static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
@@ -220,6 +240,13 @@ struct Host {
         GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &sz);
         SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
         TextOutA(dc, xr - sz.cx, y, s.c_str(), (int)s.size());
+        SelectObject(dc, old);
+    }
+    void textW(HDC dc, int x, int y, const std::wstring& s, COLORREF c, HFONT f) {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, c);
+        HGDIOBJ old = SelectObject(dc, f);
+        TextOutW(dc, x, y, s.c_str(), (int)s.size());
         SelectObject(dc, old);
     }
     void button(HDC dc, RECT r, const std::string& label, bool active = false) {
@@ -566,17 +593,56 @@ struct Host {
     }
 
     void drawPmd(HDC dc) {
-        fill(dc, 0, arrTop(), width, streamTop() - arrTop(), BG);
-        fill(dc, 0, arrTop(), width, RULER_H, PANEL2);
-        text(dc, 12, arrTop() + 7, "PMD PLAYBACK", GOLD, fBold);
-        text(dc, 130, arrTop() + 8, "LOCAL OPNA / PMD DRIVER", CYAN, fSmall);
-        text(dc, 24, arrTop() + 52, pmdTitle, WHITE, fUI);
-        text(dc, 24, arrTop() + 80, pmdPath, DIMMER, fSmall);
-        text(dc, 24, arrTop() + 120, "PMD -> OPNA FM/SSG/Rhythm/PCM", CYAN, fSmall);
-        text(dc, 24, arrTop() + 146, "PLAY / PAUSE / STOP use the local waveOut output.", DIMMER, fSmall);
-        text(dc, 24, streamTop() - 34, playing ? "PMD PLAYING" : (paused ? "PMD PAUSED" : "PMD STOPPED"),
+        int top = arrTop(), bottom = streamTop();
+        fill(dc, 0, top, width, bottom - top, BG);
+        fill(dc, 0, top, width, RULER_H, PANEL2);
+        text(dc, 12, top + 7, "PMD PLAYBACK", GOLD, fBold);
+        text(dc, 132, top + 8, "LOCAL OPNA / PMD DRIVER", CYAN, fSmall);
+        text(dc, width - 220, top + 8, "22-CHANNEL SPECTRUM", DIMMER, fSmall);
+
+        const int n = 22;
+        static const char* const names[n] = {
+            "FM1","FM2","FM3","FM4","FM5","FM6",
+            "SSG1","SSG2","SSG3","ADPCM","RHY",
+            "FM3B","FM3C","SSG3T","SSG3N",
+            "BD","SD","TOP","HH","TOM","RIM","AUX"
+        };
+        static const COLORREF cols[n] = {
+            GOLD, GOLD, GOLD, GOLD, GOLD, GOLD,
+            CYAN, CYAN, CYAN, PURPLE, ORANGE,
+            GOLD, GOLD, CYAN, CYAN,
+            ORANGE, ORANGE, CYAN, GREEN, PURPLE, RED, DIMMER
+        };
+        uint8_t lv[n];
+        localSynth.pmdLevels(lv);
+
+        int sx = 24, sy = top + 38, sw = width - 48, sh = 190;
+        fill(dc, sx, sy, sw, sh, PANEL);
+        rect(dc, sx, sy, sw, sh, LINE);
+        int bw = (sw - 2 - (n - 1) * 3) / n;
+        for (int i = 0; i < n; ++i) {
+            int x = sx + 1 + i * (bw + 3);
+            int ph = lv[i] * (sh - 34) / 127;
+            int target = std::max(0, std::min(sh - 34, ph));
+            pmdPeak[i] = std::max(target, pmdPeak[i] - 2);
+            fill(dc, x, sy + 22, bw, sh - 56, RGB(12, 16, 30));
+            fill(dc, x, sy + 22 + (sh - 56 - target), bw, target, cols[i]);
+            fill(dc, x, sy + 22 + (sh - 56 - pmdPeak[i]), bw, 2, WHITE);
+            text(dc, x, sy + sh - 27, names[i], DIM, fSmall);
+        }
+        // animated scanline over the spectrum
+        int scan = (int)((GetTickCount64() / 18) % (sw - 2));
+        fill(dc, sx + 1 + scan, sy + 1, 2, sh - 2, RGB(70, 90, 140));
+
+        int ty = sy + sh + 16;
+        if (!pmdTitleW.empty()) textW(dc, 24, ty, pmdTitleW, WHITE, fJp);
+        else text(dc, 24, ty + 2, pmdTitle.empty() ? "(untitled PMD)" : pmdTitle, WHITE, fUI);
+        if (!pmdPathW.empty()) textW(dc, 24, ty + 27, pmdPathW, DIMMER, fSmall);
+        text(dc, 24, ty + 56, "PMD -> OPNA FM / SSG / Rhythm / PCM", CYAN, fSmall);
+        text(dc, 24, ty + 76, "PLAY / PAUSE / STOP use the local waveOut output.", DIMMER, fSmall);
+        text(dc, 24, bottom - 34, playing ? "PMD PLAYING" : (paused ? "PMD PAUSED" : "PMD STOPPED"),
              playing ? GOLD : CYAN, fBold);
-        fill(dc, 0, streamTop() - 2, width, 2, LINE);
+        fill(dc, 0, bottom - 2, width, 2, LINE);
     }
 
     void drawArrangement(HDC dc) {
@@ -742,8 +808,10 @@ struct Host {
         pmdLoaded = true;
         pmdPath = file;
         pmdTitle = localSynth.pmdTitle();
+        pmdTitleW = sjisToWide(pmdTitle);
+        pmdPathW = acpToWide(pmdPath);
         pmdAccum = 0.0;
-        status = "PMD LOADED " + pmdTitle;
+        status = "PMD LOADED";
         updateScroll(); invalidate();
     }
 
@@ -1527,6 +1595,7 @@ struct Host {
 
     void onTimer() {
         if (!playing) return;
+        if (pmdLoaded) { invalidate(); return; }
         double sec = currentSec();
         int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
         if (px > width - 70) {
@@ -1652,7 +1721,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
                 host.pmdLoaded = true;
                 host.pmdPath = path;
                 host.pmdTitle = host.localSynth.pmdTitle();
-                host.status = "PMD LOADED " + host.pmdTitle;
+                host.pmdTitleW = sjisToWide(host.pmdTitle);
+                host.pmdPathW = acpToWide(path);
+                host.status = "PMD LOADED";
             } else {
                 host.status = err;
             }
