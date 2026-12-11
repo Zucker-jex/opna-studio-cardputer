@@ -27,6 +27,7 @@
 #include "file_manager.h"
 #include "pmd_audio.h"
 #include "midi_synth.h"
+#include "usb_composite.h"
 #include "jp_font.h"
 #include <M5Unified.hpp>
 #include <esp_heap_caps.h>
@@ -101,6 +102,13 @@ static bool s_mod = false;
 
 static bool s_force_ext = true, s_force_hud = true;
 static uint32_t s_last_ext = 0, s_last_hud = 0;
+static int s_usb_was = 0;
+static uint32_t s_midi_attach_until = 0;
+
+static bool midi_screen_active(void) {
+  if (midi_synth_monitor_active()) return true;
+  return (int32_t)(s_midi_attach_until - (uint32_t)(esp_timer_get_time() / 1000)) > 0;
+}
 
 static void set_font(lgfx::LovyanGFX *d, int size) {
   d->setFont(&lgfx::fonts::Font0);
@@ -760,7 +768,7 @@ static void draw_midi_hud(lgfx::LovyanGFX *d) {
 static void draw_external() {
   lgfx::LovyanGFX *d = s_ext_cv ? (lgfx::LovyanGFX *)s_ext_cv : s_ext;
   if (!d) return;
-  if (midi_synth_monitor_active()) {
+  if (midi_screen_active()) {
     draw_midi_main(d);
     if (s_ext_cv) s_ext_cv->pushSprite(0, 0);
     return;
@@ -784,7 +792,7 @@ static void draw_external() {
 static void draw_hud() {
   lgfx::LovyanGFX *d = s_hud_cv ? (lgfx::LovyanGFX *)s_hud_cv : s_int;
   if (!d) return;
-  if (midi_synth_monitor_active()) {
+  if (midi_screen_active()) {
     draw_midi_hud(d);
     if (s_hud_cv) s_hud_cv->pushSprite(0, 0);
     return;
@@ -1578,6 +1586,9 @@ void ui_key(int key) {
 void ui_tick() {
   uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
   static uint32_t last_tilt = 0;
+  int usb_now = usb_midi_connected();
+  if (usb_now && !s_usb_was) s_midi_attach_until = now + 3000;
+  s_usb_was = usb_now;
   if ((s_page == 1 || s_page == 4) && (now - last_tilt) >= 50) {
     float ax = 0, ay = 0, az = 0;
     if (M5.Imu.getAccel(&ax, &ay, &az)) {
@@ -1597,7 +1608,7 @@ void ui_tick() {
     s_fps_n = 0;
     s_fps_t = now;
   }
-  if (midi_synth_monitor_active()) {
+  if (midi_screen_active()) {
     studio_lock();
     studio_set_analysis(2);
     studio_analysis_update();

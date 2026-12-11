@@ -148,3 +148,5 @@ void usb_composite_init(void) {
   xTaskCreate(midi_task, "usb_midi", 4096, nullptr, 4, nullptr);
   ESP_LOGI(TAG, "USB composite: MIDI + CDC");
 }
+
+int usb_midi_connected(void) { return tud_mounted() ? 1 : 0; }
