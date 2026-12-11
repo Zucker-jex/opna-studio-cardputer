@@ -1,0 +1,35 @@
+# OPNA Studio Cardputer MIDI Host (C++)
+
+Native Win32/GDI version of the DAW-style host. It uses the same P2 palette
+and is intended for lower UI overhead than the Python/Tk version.
+
+## Build
+
+```bat
+build.bat
+```
+
+or:
+
+```bat
+cmake -S . -B build -G "MinGW Makefiles"
+cmake --build build
+```
+
+Output: `opna_studio_host_cpp.exe`.
+
+## Controls
+
+- `IMPORT MIDI` / `SAVE` / `SAVE AS`;
+- `AUTO MAP`;
+- left click a track header to select; click M/S boxes;
+- right-click a track header or clip for target routing;
+- drag on the timeline to select a range; right-click for `RANGE -> ...`;
+- `Alt + wheel`: horizontal zoom;
+- `Ctrl + wheel`: vertical zoom;
+- middle-drag: pan the arrangement;
+- `PLAY` / `STOP` / `ALL OFF`;
+- MIDI device popup in the toolbar.
+
+Segment overrides are saved as channel changes in the exported MIDI. Note-on
+and note-off pairs keep the same target channel.

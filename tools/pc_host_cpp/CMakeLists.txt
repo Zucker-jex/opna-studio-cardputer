@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(opna_studio_host_cpp CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_executable(opna_studio_host_cpp WIN32 main.cpp midi_file.cpp)
+target_link_libraries(opna_studio_host_cpp PRIVATE winmm comdlg32 gdi32 user32)

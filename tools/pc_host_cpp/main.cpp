@@ -1,0 +1,910 @@
+// OPNA Studio Cardputer native Win32 host.
+// P2 palette, MIDI import, arrangement, segment channel routing, save.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <mmsystem.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include "midi_file.h"
+
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "comdlg32.lib")
+
+static const COLORREF BG      = RGB(8, 10, 18);
+static const COLORREF PANEL   = RGB(20, 26, 46);
+static const COLORREF PANEL2  = RGB(30, 38, 66);
+static const COLORREF LINE    = RGB(42, 52, 86);
+static const COLORREF TEXT    = RGB(214, 222, 243);
+static const COLORREF DIM     = RGB(126, 138, 170);
+static const COLORREF DIMMER  = RGB(68, 78, 106);
+static const COLORREF GOLD    = RGB(255, 212, 94);
+static const COLORREF CYAN    = RGB(99, 217, 255);
+static const COLORREF GREEN   = RGB(99, 242, 166);
+static const COLORREF RED     = RGB(255, 92, 110);
+static const COLORREF ORANGE  = RGB(255, 155, 69);
+static const COLORREF PURPLE  = RGB(184, 140, 255);
+static const COLORREF WHITE   = RGB(255, 255, 255);
+
+static const COLORREF TARGET_COL[11] = {
+    DIMMER, GOLD, ORANGE, RED, PURPLE, CYAN, GREEN,
+    RGB(83,199,232), RGB(76,198,216), RGB(91,192,190), RGB(255,107,61)
+};
+static const char* TARGET_NAME[11] = {
+    "OFF","FM1","FM2","FM3","FM4","FM5","FM6","SSG1","SSG2","SSG3","DRM"
+};
+static const int TOP_H = 58;
+static const int TOOL_H = 38;
+static const int RULER_H = 28;
+static const int HEADER_W = 286;
+static const int STREAM_H = 118;
+static const int STATUS_H = 22;
+
+enum {
+    CMD_OPEN = 100, CMD_SAVE, CMD_SAVEAS, CMD_AUTOMAP, CMD_PLAY,
+    CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_MUTE, CMD_SOLO,
+    CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
+    CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
+    CMD_DEV_BASE = 2000
+};
+
+struct Button { RECT r; int id; std::string text; };
+
+struct PlayItem {
+    double at;
+    int track;
+    uint8_t status, d1, d2;
+    int target;
+    std::string log;
+};
+
+struct Host {
+    HWND hwnd = nullptr;
+    Project project;
+    int width = 1320, height = 820;
+    double pps = 74.0;
+    double rowH = 44.0;
+    int scrollX = 0, scrollY = 0;
+    int selected = 0;
+    uint32_t rangeStart = 0, rangeEnd = 0;
+    int rangeTrack = 0;
+    bool hasRange = false;
+    bool dragging = false;
+    bool panning = false;
+    POINT dragPt{};
+    int dragMode = 0;
+
+    HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
+    HBRUSH backBrush = nullptr;
+
+    HMIDIOUT midi = nullptr;
+    int midiDevice = -1;
+    std::vector<std::string> devices;
+    std::string status = "IMPORT A MIDI FILE";
+
+    std::atomic<bool> playing{false};
+    std::atomic<bool> stopFlag{false};
+    std::thread worker;
+    std::chrono::steady_clock::time_point playStart;
+    std::string playPath;
+
+    std::mutex logMutex;
+    std::deque<std::string> logs;
+
+    std::vector<Button> buttons;
+    RECT headerTrackHit{};
+    // layout
+    int arrTop() const { return TOP_H + TOOL_H; }
+    int trackTop() const { return arrTop() + RULER_H; }
+    int streamTop() const { return height - STREAM_H - STATUS_H; }
+    int viewLeft() const { return HEADER_W; }
+    int viewW() const { return std::max(80, width - HEADER_W); }
+    int viewH() const { return std::max(40, streamTop() - trackTop()); }
+    double duration() const { return project.tracks.empty() ? 1.0 : project.duration(); }
+    int totalW() const { return std::max(600, (int)(duration() * pps) + 80); }
+    int totalH() const { return std::max(1, (int)(project.tracks.size() * rowH)); }
+    int maxScrollX() const { return std::max(0, totalW() - viewW()); }
+    int maxScrollY() const { return std::max(0, totalH() - viewH()); }
+    int trackY(int i) const { return trackTop() + (int)(i * rowH) - scrollY; }
+
+    Host() {
+        devices = listMidiDevices();
+        if (!devices.empty()) {
+            midiDevice = 0;
+            for (size_t i = 0; i < devices.size(); ++i)
+                if (devices[i].find("OPNA") != std::string::npos) { midiDevice = (int)i; break; }
+        }
+    }
+
+    static std::vector<std::string> listMidiDevices() {
+        std::vector<std::string> out;
+        UINT n = midiOutGetNumDevs();
+        for (UINT i = 0; i < n; ++i) {
+            MIDIOUTCAPSA caps{};
+            if (midiOutGetDevCapsA(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR)
+                out.push_back(caps.szPname);
+        }
+        return out;
+    }
+
+    void createFonts() {
+        fSmall = CreateFontA(-11, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             FF_DONTCARE, "Segoe UI");
+        fUI = CreateFontA(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                          FF_DONTCARE, "Segoe UI");
+        fBold = CreateFontA(-15, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            FF_DONTCARE, "Segoe UI");
+        fMono = CreateFontA(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            FF_DONTCARE, "Consolas");
+    }
+
+    void destroyFonts() {
+        DeleteObject(fSmall); DeleteObject(fUI); DeleteObject(fBold); DeleteObject(fMono);
+    }
+
+    static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
+        RECT r{x, y, x + w, y + h};
+        HGDIOBJ old = SelectObject(dc, GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc, c);
+        FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+        SelectObject(dc, old);
+    }
+    static void rect(HDC dc, int x, int y, int w, int h, COLORREF c, int thick = 1) {
+        HGDIOBJ oldp = SelectObject(dc, GetStockObject(DC_PEN));
+        HGDIOBJ oldb = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        SetDCPenColor(dc, c);
+        HPEN p = CreatePen(PS_SOLID, thick, c);
+        HGDIOBJ oldp2 = SelectObject(dc, p);
+        Rectangle(dc, x, y, x + w, y + h);
+        SelectObject(dc, oldp2); DeleteObject(p);
+        SelectObject(dc, oldb); SelectObject(dc, oldp);
+    }
+    void text(HDC dc, int x, int y, const std::string& s, COLORREF c, HFONT f) {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, c);
+        HGDIOBJ old = SelectObject(dc, f);
+        TextOutA(dc, x, y, s.c_str(), (int)s.size());
+        SelectObject(dc, old);
+    }
+    void textR(HDC dc, int xr, int y, const std::string& s, COLORREF c, HFONT f) {
+        SIZE sz{};
+        HGDIOBJ old = SelectObject(dc, f);
+        GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &sz);
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, c);
+        TextOutA(dc, xr - sz.cx, y, s.c_str(), (int)s.size());
+        SelectObject(dc, old);
+    }
+    void button(HDC dc, RECT r, const std::string& label, bool active = false) {
+        fill(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, active ? PANEL2 : PANEL);
+        rect(dc, r.left, r.top, r.right - r.left - 1, r.bottom - r.top - 1,
+             active ? GOLD : LINE);
+        SIZE sz{};
+        HGDIOBJ old = SelectObject(dc, fSmall);
+        GetTextExtentPoint32A(dc, label.c_str(), (int)label.size(), &sz);
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, active ? WHITE : TEXT);
+        TextOutA(dc, r.left + (r.right - r.left - sz.cx) / 2,
+                 r.top + (r.bottom - r.top - sz.cy) / 2, label.c_str(), (int)label.size());
+        SelectObject(dc, old);
+    }
+
+    std::string noteName(int n) {
+        const char* nn[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+        char b[16];
+        std::snprintf(b, sizeof(b), "%s%d", nn[((n % 12) + 12) % 12], n / 12 - 1);
+        return b;
+    }
+
+    bool openMidi() {
+        if (midi) return true;
+        if (devices.empty()) devices = listMidiDevices();
+        if (devices.empty()) { status = "NO MIDI OUT DEVICE"; return false; }
+        if (midiDevice < 0 || midiDevice >= (int)devices.size()) midiDevice = 0;
+        if (midiOutOpen(&midi, (UINT)midiDevice, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+            midi = nullptr; status = "MIDI OPEN FAILED"; return false;
+        }
+        return true;
+    }
+
+    void sendMsg(BYTE status, BYTE d1, BYTE d2) {
+        if (!openMidi()) return;
+        DWORD msg = (DWORD)status | ((DWORD)d1 << 8) | ((DWORD)d2 << 16);
+        midiOutShortMsg(midi, msg);
+    }
+
+    void log(const std::string& s) {
+        std::lock_guard<std::mutex> lk(logMutex);
+        logs.push_back(s);
+        while (logs.size() > 200) logs.pop_front();
+    }
+
+    void updateScroll() {
+        scrollX = std::max(0, std::min(scrollX, maxScrollX()));
+        scrollY = std::max(0, std::min(scrollY, maxScrollY()));
+        SCROLLINFO si{sizeof(SCROLLINFO)};
+        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+        si.nMin = 0; si.nMax = std::max(0, totalW() - 1); si.nPage = viewW(); si.nPos = scrollX;
+        SetScrollInfo(hwnd, SB_HORZ, &si, TRUE);
+        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+        si.nMin = 0; si.nMax = std::max(0, totalH() - 1); si.nPage = viewH(); si.nPos = scrollY;
+        SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
+        ShowScrollBar(hwnd, SB_HORZ, TRUE);
+        ShowScrollBar(hwnd, SB_VERT, TRUE);
+    }
+
+    uint32_t tickAtX(int mx) const {
+        double sec = (mx - viewLeft() + scrollX - 8) / pps;
+        if (sec < 0) sec = 0;
+        return project.tickAt(sec);
+    }
+    int xAtTick(uint32_t tick) const {
+        return viewLeft() + 8 + (int)(project.secondsAt(tick) * pps) - scrollX;
+    }
+
+    void invalidate() { InvalidateRect(hwnd, nullptr, FALSE); }
+
+    void draw(HDC dc) {
+        buttons.clear();
+        fill(dc, 0, 0, width, height, BG);
+        drawTop(dc);
+        drawToolbar(dc);
+        drawArrangement(dc);
+        drawStream(dc);
+        updateScroll();
+    }
+
+    void drawTop(HDC dc) {
+        fill(dc, 0, 0, width, TOP_H, PANEL);
+        text(dc, 14, 12, "OPNA STUDIO", GOLD, fBold);
+        text(dc, 150, 16, "// MIDI HOST", CYAN, fUI);
+        text(dc, 270, 18, "ARRANGEMENT", DIM, fSmall);
+        text(dc, 380, 15, "TIME", DIM, fSmall);
+        double sec = playing ? std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count() : 0.0;
+        if (sec < 0) sec = 0;
+        char tb[32], bb[32];
+        std::snprintf(tb, sizeof(tb), "%02d:%06.3f", (int)(sec / 60), std::fmod(sec, 60.0));
+        text(dc, 420, 8, tb, GOLD, fBold);
+        std::snprintf(bb, sizeof(bb), "%.0f BPM", project.bpm());
+        if (project.tracks.empty()) std::snprintf(bb, sizeof(bb), "-- BPM");
+        text(dc, 535, 15, bb, CYAN, fMono);
+        int y = 13, h = 30, x = width - 10;
+        struct B { int id; const char* label; int w; };
+        B bs[] = {
+            {CMD_PLAY, "PLAY", 72}, {CMD_STOP, "STOP", 72},
+            {CMD_ALLOFF, "ALL OFF", 88}, {CMD_OPEN, "IMPORT MIDI", 118},
+            {CMD_SAVEAS, "SAVE AS", 88}, {CMD_SAVE, "SAVE", 74},
+            {CMD_AUTOMAP, "AUTO MAP", 94}
+        };
+        for (auto& b : bs) {
+            x -= b.w;
+            RECT r{x, y, x + b.w, y + h};
+            button(dc, r, b.label);
+            Button bt; bt.r = r; bt.id = b.id; bt.text = b.label; buttons.push_back(bt);
+            x -= 6;
+        }
+        fill(dc, 0, TOP_H - 2, width, 2, GOLD);
+    }
+
+    void drawToolbar(HDC dc) {
+        fill(dc, 0, TOP_H, width, TOOL_H, PANEL);
+        int x = 10;
+        std::string dev = "MIDI: ";
+        if (!devices.empty() && midiDevice >= 0 && midiDevice < (int)devices.size()) dev += devices[midiDevice];
+        else dev += "NO DEVICE";
+        RECT r{x, TOP_H + 5, x + 270, TOP_H + 31};
+        button(dc, r, dev); buttons.push_back({r, CMD_DEVICE, dev}); x += 280;
+        std::string tgt = "TARGET: ";
+        if (!project.tracks.empty()) {
+            int i = std::max(0, std::min(selected, (int)project.tracks.size() - 1));
+            int t = project.tracks[i].target;
+            tgt += TARGET_NAME[(t >= 0 && t <= 10) ? t : 0];
+        } else tgt += "--";
+        r = {x, TOP_H + 5, x + 130, TOP_H + 31};
+        button(dc, r, tgt); buttons.push_back({r, CMD_TARGET, tgt}); x += 140;
+        r = {x, TOP_H + 5, x + 70, TOP_H + 31};
+        button(dc, r, "MUTE", !project.tracks.empty() && project.tracks[selected].mute);
+        buttons.push_back({r, CMD_MUTE, "MUTE"}); x += 76;
+        r = {x, TOP_H + 5, x + 70, TOP_H + 31};
+        button(dc, r, "SOLO", !project.tracks.empty() && project.tracks[selected].solo);
+        buttons.push_back({r, CMD_SOLO, "SOLO"}); x += 76;
+        text(dc, x + 10, TOP_H + 12, "Alt+Wheel: horizontal zoom   Ctrl+Wheel: vertical zoom   Middle drag: pan", DIM, fSmall);
+        fill(dc, 0, TOP_H + TOOL_H - 1, width, 1, LINE);
+    }
+
+    void drawRuler(HDC dc) {
+        fill(dc, HEADER_W, arrTop(), viewW(), RULER_H, PANEL);
+        fill(dc, 0, arrTop(), HEADER_W, RULER_H, PANEL2);
+        text(dc, 12, arrTop() + 7, "TRACKS", GOLD, fBold);
+        if (project.tracks.empty()) return;
+        uint32_t bar = (uint32_t)project.tpb * 4;
+        uint32_t end = project.maxTick();
+        for (uint32_t tick = 0; tick <= end; tick += bar) {
+            int x = xAtTick(tick);
+            if (x < HEADER_W - 40 || x > width + 40) continue;
+            fill(dc, x, arrTop(), 1, RULER_H, LINE);
+            char b[16]; std::snprintf(b, sizeof(b), "%u", tick / bar + 1);
+            text(dc, x + 3, arrTop() + 5, b, DIM, fSmall);
+        }
+    }
+
+    void drawArrangement(HDC dc) {
+        drawRuler(dc);
+        int tt = trackTop();
+        int stream = streamTop();
+        fill(dc, HEADER_W, tt, viewW(), std::max(1, stream - tt), BG);
+        fill(dc, 0, tt, HEADER_W, std::max(1, stream - tt), PANEL);
+        if (project.tracks.empty()) {
+            text(dc, HEADER_W + 24, tt + 28, "OPEN A MIDI FILE TO BUILD THE ARRANGEMENT", DIM, fUI);
+            return;
+        }
+        for (int i = 0; i < (int)project.tracks.size(); ++i) {
+            Track& t = project.tracks[i];
+            int y = trackY(i);
+            if (y + rowH < tt || y > stream) continue;
+            COLORREF col = TARGET_COL[(t.target >= 0 && t.target <= 10) ? t.target : 0];
+            fill(dc, 0, y, HEADER_W, (int)rowH, i == selected ? PANEL2 : PANEL);
+            fill(dc, 0, y, 4, (int)rowH, col);
+            fill(dc, HEADER_W, y, viewW(), (int)rowH, (i & 1) ? RGB(11, 14, 24) : BG);
+            fill(dc, 0, y + (int)rowH - 1, width, 1, LINE);
+            char b[64];
+            std::snprintf(b, sizeof(b), "%02d", t.index);
+            text(dc, 10, y + 5, b, DIM, fMono);
+            text(dc, 38, y + 3, t.name.substr(0, 28), TEXT, fBold);
+            std::string chs;
+            for (int ch : t.channels) { if (!chs.empty()) chs += ","; chs += std::to_string(ch); }
+            std::snprintf(b, sizeof(b), "CH %-8s %s", chs.c_str(), TARGET_NAME[(t.target >= 0 && t.target <= 10) ? t.target : 0]);
+            text(dc, 38, y + 22, b, CYAN, fSmall);
+            RECT mr{HEADER_W - 60, y + 8, HEADER_W - 42, y + 24};
+            RECT sr{HEADER_W - 38, y + 8, HEADER_W - 20, y + 24};
+            fill(dc, mr.left, mr.top, mr.right - mr.left, mr.bottom - mr.top, t.mute ? RED : PANEL);
+            fill(dc, sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, t.solo ? GOLD : PANEL);
+            rect(dc, mr.left, mr.top, mr.right - mr.left, mr.bottom - mr.top, LINE);
+            rect(dc, sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, LINE);
+            text(dc, mr.left + 8, y + 8, "M", t.mute ? BG : DIM, fSmall);
+            text(dc, sr.left + 8, y + 8, "S", t.solo ? BG : DIM, fSmall);
+            drawGrid(dc, y);
+            for (auto& clip : t.clips) drawClip(dc, t, clip, i, y);
+            if (hasRange && rangeTrack == i) {
+                int a = xAtTick(std::min(rangeStart, rangeEnd));
+                int bx = xAtTick(std::max(rangeStart, rangeEnd));
+                HPEN p = CreatePen(PS_DASH, 1, GOLD);
+                HGDIOBJ old = SelectObject(dc, p);
+                HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Rectangle(dc, a, y + 2, bx, y + (int)rowH - 2);
+                SelectObject(dc, ob); SelectObject(dc, old); DeleteObject(p);
+            }
+            if (i == selected) rect(dc, 0, y, width, (int)rowH, GOLD, 1);
+        }
+        // playhead
+        double sec = playing ? std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count() : 0.0;
+        int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
+        if (px >= viewLeft() && px <= width) {
+            fill(dc, px, arrTop(), 1, stream - arrTop(), RED);
+        }
+        fill(dc, 0, stream - 1, width, 1, LINE);
+    }
+
+    void drawGrid(HDC dc, int y) {
+        uint32_t bar = (uint32_t)project.tpb;
+        uint32_t end = project.maxTick();
+        for (uint32_t tick = 0; tick <= end; tick += bar) {
+            int x = xAtTick(tick);
+            if (x < HEADER_W || x > width) continue;
+            fill(dc, x, y, 1, (int)rowH, ((tick / bar) % 4) ? RGB(20, 26, 44) : LINE);
+        }
+    }
+
+    void drawClip(HDC dc, Track& t, const Clip& clip, int ti, int y) {
+        std::vector<uint32_t> cuts{clip.start, clip.end};
+        for (auto& o : t.overrides) {
+            if (o.start > clip.start && o.start < clip.end) cuts.push_back(o.start);
+            if (o.end > clip.start && o.end < clip.end) cuts.push_back(o.end);
+        }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        for (size_t ci = 0; ci + 1 < cuts.size(); ++ci) {
+            uint32_t a = cuts[ci], b = cuts[ci + 1];
+            if (b <= a) continue;
+            int target = project.targetAt(t, a + (b - a) / 2);
+            COLORREF col = TARGET_COL[(target >= 0 && target <= 10) ? target : 0];
+            int x1 = xAtTick(a), x2 = xAtTick(b);
+            if (x2 < HEADER_W || x1 > width) continue;
+            int left = std::max(x1, HEADER_W), right = std::min(x2, width);
+            if (right <= left) continue;
+            fill(dc, left, y + 6, right - left, (int)rowH - 12, col);
+            rect(dc, left, y + 6, right - left - 1, (int)rowH - 12, TEXT);
+            // notes
+            int lo = 127, hi = 0;
+            for (auto& n : clip.notes) { lo = std::min(lo, (int)n.note); hi = std::max(hi, (int)n.note); }
+            int span = std::max(1, hi - lo);
+            for (auto& n : clip.notes) {
+                if (n.end <= a || n.start >= b) continue;
+                int nx1 = xAtTick(std::max(n.start, a));
+                int nx2 = std::max(nx1 + 1, xAtTick(std::min(n.end, b)));
+                int ny = y + (int)rowH - 9 - (int)((n.note - lo) * (rowH - 18) / span);
+                fill(dc, std::max(nx1, left), ny, std::max(1, std::min(nx2, right) - std::max(nx1, left)), 1, TEXT);
+            }
+            text(dc, left + 4, y + 7, TARGET_NAME[(target >= 0 && target <= 10) ? target : 0], BG, fSmall);
+        }
+    }
+
+    void drawStream(HDC dc) {
+        int top = streamTop();
+        fill(dc, 0, top, width, STREAM_H, BG);
+        fill(dc, 0, top + 3, width, 1, LINE);
+        text(dc, 12, top + 9, "PLAYBACK STREAM", GOLD, fBold);
+        std::deque<std::string> copy;
+        {
+            std::lock_guard<std::mutex> lk(logMutex);
+            copy = logs;
+        }
+        int n = (int)copy.size();
+        for (int i = 0; i < 5 && i < n; ++i)
+            text(dc, 12, top + 30 + i * 15, copy[n - 5 + i], TEXT, fMono);
+        fill(dc, 0, height - STATUS_H, width, STATUS_H, PANEL);
+        text(dc, 12, height - STATUS_H + 4, status, CYAN, fSmall);
+        std::string mode = playing ? "PLAYING" : "STOPPED";
+        textR(dc, width - 12, height - STATUS_H + 4, mode, playing ? GREEN : DIM, fSmall);
+    }
+
+    void paint() {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, std::max(1, width), std::max(1, height));
+        HGDIOBJ old = SelectObject(mem, bmp);
+        draw(mem);
+        BitBlt(dc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(hwnd, &ps);
+    }
+
+    void openFile() {
+        char file[MAX_PATH] = {};
+        OPENFILENAMEA ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd;
+        ofn.lpstrFilter = "MIDI Files\0*.mid;*.midi;*.MID;*.MIDI\0All Files\0*.*\0";
+        ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (!GetOpenFileNameA(&ofn)) return;
+        std::string err;
+        if (!project.load(file, err)) {
+            MessageBoxA(hwnd, err.c_str(), "MIDI import failed", MB_ICONERROR);
+            return;
+        }
+        selected = 0; hasRange = false; dragging = false;
+        scrollX = scrollY = 0; pps = 74.0; rowH = 44.0;
+        status = std::string("IMPORTED ") + file;
+        updateScroll(); invalidate();
+    }
+
+    void saveAs() {
+        if (project.tracks.empty()) return;
+        char file[MAX_PATH] = {};
+        OPENFILENAMEA ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd;
+        ofn.lpstrFilter = "MIDI Files\0*.mid\0All Files\0*.*\0";
+        ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrDefExt = "mid";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!GetSaveFileNameA(&ofn)) return;
+        saveTo(file);
+    }
+
+    void saveTo(const std::string& path) {
+        std::string err;
+        if (!project.save(path, err)) {
+            MessageBoxA(hwnd, err.c_str(), "Save failed", MB_ICONERROR);
+            return;
+        }
+        project.path = path;
+        status = "SAVED " + path;
+        invalidate();
+    }
+
+    void save() {
+        if (project.tracks.empty()) return;
+        if (project.path.empty()) saveAs(); else saveTo(project.path);
+    }
+
+    void autoMap() {
+        if (project.tracks.empty()) return;
+        project.autoMap();
+        project.buildClips();
+        invalidate();
+        status = "AUTO MAP";
+    }
+
+    std::vector<PlayItem> buildPlay() {
+        std::vector<PlayItem> out;
+        for (auto& e : project.playbackEvents()) {
+            PlayItem p;
+            p.at = project.secondsAt(e.tick);
+            p.track = e.track;
+            p.status = e.status; p.d1 = e.d1; p.d2 = e.d2;
+            p.target = e.target;
+            int hi = e.status & 0xf0;
+            std::string what;
+            if (hi == 0x90 && e.d2) what = "NOTE ON " + noteName(e.d1) + " V" + std::to_string(e.d2);
+            else if (hi == 0x80 || (hi == 0x90 && !e.d2)) what = "NOTE OFF " + noteName(e.d1);
+            else if (hi == 0xc0) what = "PROGRAM " + std::to_string(e.d1);
+            else if (hi == 0xb0) what = "CC" + std::to_string(e.d1) + "=" + std::to_string(e.d2);
+            else if (hi == 0xe0) what = "PITCH " + std::to_string((int16_t)((e.d2 << 7) | e.d1));
+            char prefix[80];
+            std::string tn = (e.track >= 0 && e.track < (int)project.tracks.size()) ? project.tracks[e.track].name : "?";
+            std::snprintf(prefix, sizeof(prefix), "%02d %-18s %-4s CH%-2d ",
+                          e.track + 1, tn.substr(0, 18).c_str(),
+                          TARGET_NAME[(e.target >= 0 && e.target <= 10) ? e.target : 0],
+                          (e.status & 0x0f) + 1);
+            p.log = std::string(prefix) + what;
+            out.push_back(p);
+        }
+        return out;
+    }
+
+    void startPlay() {
+        if (project.tracks.empty()) return;
+        stopPlay();
+        if (!openMidi()) return;
+        auto items = buildPlay();
+        if (items.empty()) { status = "NO MAPPED EVENTS"; return; }
+        { std::lock_guard<std::mutex> lk(logMutex); logs.clear(); }
+        stopFlag = false; playing = true;
+        playStart = std::chrono::steady_clock::now();
+        playPath = project.path;
+        worker = std::thread([this, items]() {
+            size_t i = 0;
+            while (i < items.size() && !stopFlag) {
+                auto target = playStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(items[i].at));
+                while (!stopFlag && std::chrono::steady_clock::now() < target)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (stopFlag) break;
+                int hi = items[i].status & 0xf0;
+                int ch = items[i].target - 1;
+                if (ch >= 0 && ch < 16) {
+                    sendMsg((BYTE)((items[i].status & 0xf0) | ch), items[i].d1, items[i].d2);
+                    log(items[i].log);
+                }
+                ++i;
+            }
+            playing = false;
+            PostMessageA(hwnd, WM_APP + 2, 0, 0);
+        });
+    }
+
+    void stopPlay() {
+        stopFlag = true;
+        if (worker.joinable()) worker.join();
+        playing = false;
+        allOff();
+    }
+
+    void allOff() {
+        if (!midi) return;
+        for (int ch = 0; ch < 16; ++ch) {
+            sendMsg((BYTE)(0xb0 | ch), 123, 0);
+            sendMsg((BYTE)(0xb0 | ch), 120, 0);
+        }
+    }
+
+    void selectTrack(int i) {
+        if (project.tracks.empty()) return;
+        selected = std::max(0, std::min(i, (int)project.tracks.size() - 1));
+        invalidate();
+    }
+
+    void assignTrack(int target) {
+        if (project.tracks.empty()) return;
+        project.tracks[selected].target = target;
+        status = "TRACK TARGET " + std::string(TARGET_NAME[target]);
+        invalidate();
+    }
+
+    void assignRange(int target) {
+        if (project.tracks.empty() || !hasRange) return;
+        uint32_t a = std::min(rangeStart, rangeEnd), b = std::max(rangeStart, rangeEnd);
+        if (b <= a) return;
+        project.tracks[rangeTrack].overrides.push_back({a, b, target});
+        hasRange = false;
+        status = "RANGE TARGET " + std::string(TARGET_NAME[target]);
+        invalidate();
+    }
+
+    void showTargetMenu(int idBase, POINT pt, bool rangeMode) {
+        HMENU m = CreatePopupMenu();
+        for (int i = 0; i <= 10; ++i) AppendMenuA(m, MF_STRING, idBase + i, TARGET_NAME[i]);
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (cmd >= idBase && cmd <= idBase + 10) {
+            int target = cmd - idBase;
+            if (rangeMode) assignRange(target); else assignTrack(target);
+        }
+    }
+
+    void showDeviceMenu(POINT pt) {
+        HMENU m = CreatePopupMenu();
+        if (devices.empty()) AppendMenuA(m, MF_STRING | MF_GRAYED, 0, "No MIDI output");
+        for (size_t i = 0; i < devices.size(); ++i)
+            AppendMenuA(m, MF_STRING | ((int)i == midiDevice ? MF_CHECKED : 0),
+                        CMD_DEV_BASE + (int)i, devices[i].c_str());
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (cmd >= CMD_DEV_BASE && cmd < CMD_DEV_BASE + (int)devices.size()) {
+            midiDevice = cmd - CMD_DEV_BASE;
+            if (midi) { midiOutClose(midi); midi = nullptr; }
+            status = "MIDI DEVICE " + devices[midiDevice];
+            invalidate();
+        }
+    }
+
+    void showContext(int track, POINT pt) {
+        HMENU m = CreatePopupMenu();
+        if (hasRange) {
+            uint32_t a = std::min(rangeStart, rangeEnd), b = std::max(rangeStart, rangeEnd);
+            char label[64];
+            std::snprintf(label, sizeof(label), "RANGE %u..%u ->", a, b);
+            HMENU sub = CreatePopupMenu();
+            for (int i = 0; i <= 10; ++i) AppendMenuA(sub, MF_STRING, CMD_RANGE_BASE + i, TARGET_NAME[i]);
+            AppendMenuA(m, MF_POPUP, (UINT_PTR)sub, label);
+        }
+        HMENU sub = CreatePopupMenu();
+        for (int i = 0; i <= 10; ++i) AppendMenuA(sub, MF_STRING, CMD_TRACK_BASE + i, TARGET_NAME[i]);
+        AppendMenuA(m, MF_POPUP, (UINT_PTR)sub, "TRACK ->");
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuA(m, MF_STRING, CMD_CTX_MUTE, "MUTE");
+        AppendMenuA(m, MF_STRING, CMD_CTX_SOLO, "SOLO");
+        AppendMenuA(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuA(m, MF_STRING, CMD_CTX_SAVEAS, "SAVE AS...");
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (cmd >= CMD_RANGE_BASE && cmd <= CMD_RANGE_BASE + 10) assignRange(cmd - CMD_RANGE_BASE);
+        else if (cmd >= CMD_TRACK_BASE && cmd <= CMD_TRACK_BASE + 10) assignTrack(cmd - CMD_TRACK_BASE);
+        else if (cmd == CMD_CTX_MUTE) { project.tracks[track].mute = !project.tracks[track].mute; invalidate(); }
+        else if (cmd == CMD_CTX_SOLO) { project.tracks[track].solo = !project.tracks[track].solo; invalidate(); }
+        else if (cmd == CMD_CTX_SAVEAS) saveAs();
+    }
+
+    void wheel(int delta, POINT pt) {
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrl) {
+            double old = rowH;
+            rowH = std::max(24.0, std::min(84.0, rowH * (delta > 0 ? 1.16 : 1 / 1.16)));
+            double content = (pt.y - trackTop() + scrollY) / old;
+            scrollY = (int)(content * rowH - (pt.y - trackTop()));
+        } else if (alt) {
+            double old = pps;
+            double sec = (pt.x - viewLeft() + scrollX - 8) / old;
+            pps = std::max(12.0, std::min(320.0, pps * (delta > 0 ? 1.18 : 1 / 1.18)));
+            scrollX = (int)(sec * pps + 8 - (pt.x - viewLeft()));
+        } else {
+            scrollY -= (delta > 0 ? 1 : -1) * (int)(rowH * 3);
+        }
+        updateScroll(); invalidate();
+    }
+
+    void onLeftDown(int x, int y) {
+        for (auto& b : buttons) {
+            if (PtInRect(&b.r, {x, y})) {
+                switch (b.id) {
+                case CMD_OPEN: openFile(); break;
+                case CMD_SAVE: save(); break;
+                case CMD_SAVEAS: saveAs(); break;
+                case CMD_AUTOMAP: autoMap(); break;
+                case CMD_PLAY: startPlay(); break;
+                case CMD_STOP: stopPlay(); status = "STOPPED"; invalidate(); break;
+                case CMD_ALLOFF: allOff(); status = "ALL NOTES OFF"; invalidate(); break;
+                case CMD_DEVICE: { POINT p{x, y}; ClientToScreen(hwnd, &p); if (!devices.empty()) showDeviceMenu(p); } break;
+                case CMD_TARGET: { POINT p{x, y}; ClientToScreen(hwnd, &p); showTargetMenu(CMD_TRACK_BASE, p, false); } break;
+                case CMD_MUTE: if (!project.tracks.empty()) { project.tracks[selected].mute = !project.tracks[selected].mute; invalidate(); } break;
+                case CMD_SOLO: if (!project.tracks.empty()) { project.tracks[selected].solo = !project.tracks[selected].solo; invalidate(); } break;
+                default: break;
+                }
+                return;
+            }
+        }
+        if (project.tracks.empty()) return;
+        if (x < HEADER_W && y >= trackTop()) {
+            int i = (int)((y - trackTop() + scrollY) / rowH);
+            if (i >= 0 && i < (int)project.tracks.size()) {
+                Track& t = project.tracks[i];
+                if (x >= HEADER_W - 60 && x <= HEADER_W - 42) { t.mute = !t.mute; selectTrack(i); return; }
+                if (x >= HEADER_W - 38 && x <= HEADER_W - 20) { t.solo = !t.solo; selectTrack(i); return; }
+                selectTrack(i);
+            }
+            return;
+        }
+        if (x >= HEADER_W && y >= trackTop()) {
+            int i = (int)((y - trackTop() + scrollY) / rowH);
+            if (i >= 0 && i < (int)project.tracks.size()) {
+                selectTrack(i);
+                rangeTrack = i;
+                rangeStart = rangeEnd = tickAtX(x);
+                hasRange = false;
+                dragging = true;
+                SetCapture(hwnd);
+            }
+        }
+    }
+
+    void onLeftUp() {
+        if (dragging) {
+            dragging = false;
+            ReleaseCapture();
+            if (rangeEnd > rangeStart + project.tpb / 8) hasRange = true;
+            else hasRange = false;
+            invalidate();
+        }
+    }
+
+    void onRight(int x, int y) {
+        if (project.tracks.empty()) return;
+        int i = (int)((y - trackTop() + scrollY) / rowH);
+        if (i < 0 || i >= (int)project.tracks.size()) return;
+        selectTrack(i);
+        if (x >= HEADER_W) {
+            uint32_t tick = tickAtX(x);
+            if (!hasRange) {
+                for (auto& c : project.tracks[i].clips) {
+                    if (tick >= c.start && tick < c.end) {
+                        rangeStart = c.start; rangeEnd = c.end;
+                        hasRange = true; rangeTrack = i; break;
+                    }
+                }
+            }
+        }
+        POINT p{x, y}; ClientToScreen(hwnd, &p);
+        showContext(i, p);
+    }
+
+    void mouseMove(int x, int y, bool middle) {
+        if (middle && panning) {
+            scrollX = dragPt.x - x + scrollX;
+            scrollY = dragPt.y - y + scrollY;
+            dragPt = {x, y};
+            updateScroll(); invalidate();
+        } else if (dragging) {
+            rangeEnd = tickAtX(x);
+            invalidate();
+        }
+    }
+
+    void onMiddleDown(int x, int y) {
+        panning = true;
+        dragPt = {x, y};
+        SetCapture(hwnd);
+    }
+    void onMiddleUp() { panning = false; ReleaseCapture(); }
+
+    void onTimer() {
+        if (playing && hasRange == false) {
+            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - playStart).count();
+            int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
+            if (px > width - 70) {
+                scrollX += viewW() / 2;
+                updateScroll();
+            }
+        }
+        invalidate();
+    }
+};
+
+static Host* g_host = nullptr;
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    Host* h = g_host;
+    if (!h) return DefWindowProcA(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_PAINT: h->paint(); return 0;
+    case WM_SIZE:
+        h->width = LOWORD(lp); h->height = HIWORD(lp);
+        h->updateScroll(); h->invalidate(); return 0;
+    case WM_TIMER: h->onTimer(); return 0;
+    case WM_LBUTTONDOWN: h->onLeftDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_LBUTTONUP: h->onLeftUp(); return 0;
+    case WM_MOUSEMOVE:
+        h->mouseMove(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), (wp & MK_MBUTTON) != 0); return 0;
+    case WM_MBUTTONDOWN: h->onMiddleDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_MBUTTONUP: h->onMiddleUp(); return 0;
+    case WM_RBUTTONUP: h->onRight(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_MOUSEWHEEL: {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &p);
+        h->wheel(GET_WHEEL_DELTA_WPARAM(wp), p);
+        return 0;
+    }
+    case WM_HSCROLL: {
+        SCROLLINFO si{sizeof(si)}; si.fMask = SIF_ALL;
+        GetScrollInfo(hwnd, SB_HORZ, &si);
+        int pos = si.nPos;
+        switch (LOWORD(wp)) {
+        case SB_LINELEFT: pos -= 30; break;
+        case SB_LINERIGHT: pos += 30; break;
+        case SB_PAGELEFT: pos -= h->viewW(); break;
+        case SB_PAGERIGHT: pos += h->viewW(); break;
+        case SB_THUMBTRACK: pos = si.nTrackPos; break;
+        default: break;
+        }
+        h->scrollX = pos; h->updateScroll(); h->invalidate(); return 0;
+    }
+    case WM_VSCROLL: {
+        SCROLLINFO si{sizeof(si)}; si.fMask = SIF_ALL;
+        GetScrollInfo(hwnd, SB_VERT, &si);
+        int pos = si.nPos;
+        switch (LOWORD(wp)) {
+        case SB_LINEUP: pos -= (int)h->rowH; break;
+        case SB_LINEDOWN: pos += (int)h->rowH; break;
+        case SB_PAGEUP: pos -= h->viewH(); break;
+        case SB_PAGEDOWN: pos += h->viewH(); break;
+        case SB_THUMBTRACK: pos = si.nTrackPos; break;
+        default: break;
+        }
+        h->scrollY = pos; h->updateScroll(); h->invalidate(); return 0;
+    }
+    case WM_APP + 2: h->invalidate(); return 0;
+    case WM_CLOSE: h->stopPlay(); DestroyWindow(hwnd); return 0;
+    case WM_DESTROY:
+        h->stopPlay();
+        if (h->midi) { midiOutClose(h->midi); h->midi = nullptr; }
+        PostQuitMessage(0); return 0;
+    default: return DefWindowProcA(hwnd, msg, wp, lp);
+    }
+}
+
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
+    SetProcessDPIAware();
+    Host host;
+    g_host = &host;
+    host.createFonts();
+    WNDCLASSA wc{};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.lpszClassName = "OPNAStudioHostCPP";
+    RegisterClassA(&wc);
+    RECT r{0, 0, 1320, 820};
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW | WS_HSCROLL | WS_VSCROLL, FALSE);
+    host.hwnd = CreateWindowExA(0, wc.lpszClassName, "OPNA STUDIO // MIDI HOST (C++)",
+        WS_OVERLAPPEDWINDOW | WS_HSCROLL | WS_VSCROLL,
+        CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
+        nullptr, nullptr, inst, nullptr);
+    if (!host.hwnd) return 1;
+    host.width = 1320; host.height = 820;
+    if (__argc > 1) {
+        std::string err;
+        if (host.project.load(__argv[1], err)) {
+            host.status = std::string("IMPORTED ") + __argv[1];
+        } else {
+            host.status = err;
+        }
+    }
+    host.updateScroll();
+    ShowWindow(host.hwnd, show);
+    SetTimer(host.hwnd, 1, 30, nullptr);
+    MSG msg;
+    while (GetMessage(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+    host.destroyFonts();
+    return (int)msg.wParam;
+}

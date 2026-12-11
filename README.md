@@ -196,10 +196,14 @@ PC 会看到两个接口。当前固件：
 PC 上位机：
 
 ```text
-tools/pc_host/opna_studio_host.py   # 主上位机：DAW 编曲视图 + 区段/整轨通道 + 保存 MIDI + Alt 缩放/中键平移
+tools/pc_host/opna_studio_host.py   # Python 主上位机（Tk）
 tools/pc_host/opna_host.py          # 旧版测试/CDC 工具
 tools/pc_host/quick_test.py         # 固件自动回归
 tools/pc_host/requirements.txt
+tools/pc_host_cpp/                  # C++ Win32 版本：更快，独立 exe
+  opna_studio_host_cpp.exe
+  build.bat
+  CMakeLists.txt
 ```
 
 主上位机支持导入标准 `.mid` 或本项目导出的 `.mid`，逐轨映射到

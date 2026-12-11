@@ -7,3 +7,7 @@ dependencies.lock
 managed_components/
 __pycache__/
 *.pyc
+
+tools/pc_host_cpp/*.exe
+tools/pc_host_cpp/core_test_out.mid
+tools/pc_host_cpp/build/
