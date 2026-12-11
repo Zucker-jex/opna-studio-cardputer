@@ -43,7 +43,7 @@ static const char* TARGET_NAME[11] = {
     "OFF","FM1","FM2","FM3","FM4","FM5","FM6","SSG1","SSG2","SSG3","DRM"
 };
 static const int TOP_H = 58;
-static const int TOOL_H = 38;
+static const int TOOL_H = 72;
 static const int RULER_H = 28;
 static const int HEADER_W = 286;
 static const int STREAM_H = 118;
@@ -53,6 +53,9 @@ enum {
     CMD_OPEN = 100, CMD_SAVE, CMD_SAVEAS, CMD_AUTOMAP, CMD_PLAY,
     CMD_PAUSE, CMD_STOP, CMD_ALLOFF, CMD_DEVICE, CMD_TARGET, CMD_PROGRAM,
     CMD_MUTE, CMD_SOLO, CMD_BPMDOWN, CMD_BPMUP,
+    CMD_VIEW = 1400, CMD_ADDTRACK, CMD_DELTRACK, CMD_UNDO, CMD_QUANT,
+    CMD_VELDOWN, CMD_VELUP, CMD_TRACKSEL,
+    CMD_TRACKPICK_BASE = 1500,
     CMD_RANGE_BASE = 1000, CMD_TRACK_BASE = 1100,
     CMD_CTX_MUTE = 1200, CMD_CTX_SOLO, CMD_CTX_SAVEAS,
     CMD_PROGRAM_BASE = 1300,
@@ -83,6 +86,13 @@ struct Host {
     bool dragging = false;
     bool panning = false;
     POINT dragPt{};
+    bool pianoView = false;
+    double pianoNoteH = 4.0;
+    int editVel = 100;
+    bool pianoDrag = false;
+    uint32_t pianoStart = 0, pianoEnd = 0;
+    int pianoPitch = 60;
+    std::vector<Project> undoStack;
 
     HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
     HDC memDC = nullptr;
@@ -115,8 +125,8 @@ struct Host {
     int arrTop() const { return TOP_H + TOOL_H; }
     int trackTop() const { return arrTop() + RULER_H; }
     int streamTop() const { return height - STREAM_H - STATUS_H; }
-    int viewLeft() const { return HEADER_W; }
-    int viewW() const { return std::max(80, width - HEADER_W); }
+    int viewLeft() const { return pianoView ? 84 : HEADER_W; }
+    int viewW() const { return std::max(80, width - viewLeft()); }
     int viewH() const { return std::max(40, streamTop() - trackTop()); }
     double duration() const { return project.tracks.empty() ? 1.0 : project.duration(); }
     double currentSec() const {
@@ -128,7 +138,10 @@ struct Host {
         return std::max(0.0, std::min(duration(), cursorSec));
     }
     int totalW() const { return std::max(600, (int)(duration() * pps) + 80); }
-    int totalH() const { return std::max(1, (int)(project.tracks.size() * rowH)); }
+    int totalH() const {
+        if (pianoView) return std::max(1, (int)(128 * pianoNoteH));
+        return std::max(1, (int)(project.tracks.size() * rowH));
+    }
     int maxScrollX() const { return std::max(0, totalW() - viewW()); }
     int maxScrollY() const { return std::max(0, totalH() - viewH()); }
     int trackY(int i) const { return trackTop() + (int)(i * rowH) - scrollY; }
@@ -361,6 +374,28 @@ struct Host {
         r = {x, TOP_H + 5, x + 55, TOP_H + 31};
         button(dc, r, "BPM+"); buttons.push_back({r, CMD_BPMUP, "BPM+"}); x += 61;
         text(dc, x + 8, TOP_H + 12, "Alt+Wheel: zoom   Ctrl+Wheel: row zoom   Middle drag: pan", DIM, fSmall);
+
+        int x2 = 10;
+        auto put = [&](int id, int w, const std::string& label) {
+            RECT rr{x2, TOP_H + 41, x2 + w, TOP_H + 65};
+            button(dc, rr, label);
+            buttons.push_back({rr, id, label});
+            x2 += w + 6;
+        };
+        put(CMD_VIEW, 104, pianoView ? "VIEW: PIANO" : "VIEW: ARRANGE");
+        std::string trk = "TRK: ";
+        if (!project.tracks.empty())
+            trk += project.tracks[std::max(0, std::min(selected, (int)project.tracks.size() - 1))].name.substr(0, 12);
+        else trk += "--";
+        put(CMD_TRACKSEL, 116, trk);
+        put(CMD_ADDTRACK, 58, "+TRK");
+        put(CMD_DELTRACK, 58, "-TRK");
+        put(CMD_UNDO, 58, "UNDO");
+        put(CMD_QUANT, 58, "QNT");
+        put(CMD_VELDOWN, 48, "VEL-");
+        put(CMD_VELUP, 48, "VEL+");
+        char vb[32]; std::snprintf(vb, sizeof(vb), "V%d", editVel);
+        text(dc, x2 + 2, TOP_H + 48, vb, CYAN, fMono);
         fill(dc, 0, TOP_H + TOOL_H - 1, width, 1, LINE);
     }
 
@@ -380,7 +415,86 @@ struct Host {
         }
     }
 
+    int pitchY(int pitch) const {
+        return trackTop() + (int)((127 - pitch) * pianoNoteH) - scrollY;
+    }
+    int pitchAtY(int y) const {
+        int p = 127 - (int)((y - trackTop() + scrollY) / pianoNoteH);
+        return std::max(0, std::min(127, p));
+    }
+
+    void drawPiano(HDC dc) {
+        int top = arrTop(), tt = trackTop(), bottom = streamTop();
+        fill(dc, 0, top, width, bottom - top, BG);
+        fill(dc, 0, top, 84, RULER_H, PANEL2);
+        text(dc, 8, top + 7, "PIANO", GOLD, fBold);
+        fill(dc, 84, top, viewW(), RULER_H, PANEL);
+        if (!project.tracks.empty()) {
+            uint32_t bar = (uint32_t)project.tpb * 4;
+            uint32_t end = project.maxTick();
+            for (uint32_t tick = 0; tick <= end; tick += bar) {
+                int x = xAtTick(tick);
+                if (x < 84 || x > width) continue;
+                fill(dc, x, top, 1, RULER_H, LINE);
+                char b[16]; std::snprintf(b, sizeof(b), "%u", tick / bar + 1);
+                text(dc, x + 3, top + 5, b, DIM, fSmall);
+            }
+        }
+        // keys
+        fill(dc, 0, tt, 84, bottom - tt, PANEL);
+        for (int p = 127; p >= 0; --p) {
+            int y = pitchY(p);
+            if (y + pianoNoteH < tt || y > bottom) continue;
+            bool black = (p % 12 == 1 || p % 12 == 3 || p % 12 == 6 || p % 12 == 8 || p % 12 == 10);
+            fill(dc, 4, y, 80, (int)pianoNoteH, black ? PANEL2 : RGB(28, 35, 55));
+            fill(dc, 0, y + (int)pianoNoteH - 1, 84, 1, LINE);
+            if (p % 12 == 0) {
+                char b[8]; std::snprintf(b, sizeof(b), "C%d", p / 12 - 1);
+                text(dc, 8, y, b, black ? WHITE : DIM, fSmall);
+            }
+        }
+        // grid
+        uint32_t step = std::max(1u, (uint32_t)(project.tpb / 4));
+        uint32_t end = project.maxTick();
+        for (uint32_t tick = 0; tick <= end; tick += step) {
+            int x = xAtTick(tick);
+            if (x < 84 || x > width) continue;
+            fill(dc, x, tt, 1, bottom - tt, ((tick / step) % 4) ? RGB(18, 24, 40) : LINE);
+        }
+        for (int p = 0; p <= 127; ++p) {
+            int y = pitchY(p);
+            if (y < tt || y > bottom) continue;
+            fill(dc, 84, y + (int)pianoNoteH - 1, width - 84, 1, RGB(20, 26, 44));
+        }
+        if (!project.tracks.empty()) {
+            Track& t = project.tracks[std::max(0, std::min(selected, (int)project.tracks.size() - 1))];
+            COLORREF col = TARGET_COL[(t.target >= 0 && t.target <= 10) ? t.target : 0];
+            for (auto& c : t.clips) {
+                for (auto& n : c.notes) {
+                    int x1 = xAtTick(n.start), x2 = xAtTick(n.end);
+                    int y = pitchY(n.note);
+                    if (x2 < 84 || x1 > width || y + pianoNoteH < tt || y > bottom) continue;
+                    int left = std::max(x1, 84), right = std::min(x2, width);
+                    if (right <= left) continue;
+                    fill(dc, left, y + 1, right - left, std::max(2, (int)pianoNoteH - 2), col);
+                    rect(dc, left, y + 1, right - left - 1, std::max(2, (int)pianoNoteH - 2), TEXT);
+                }
+            }
+            if (pianoDrag) {
+                uint32_t a = std::min(pianoStart, pianoEnd), b = std::max(pianoStart, pianoEnd);
+                int x1 = xAtTick(a), x2 = xAtTick(b), y = pitchY(pianoPitch);
+                fill(dc, x1, y + 1, std::max(2, x2 - x1), std::max(2, (int)pianoNoteH - 2), GREEN);
+            }
+        }
+        double sec = currentSec();
+        int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
+        if (px >= 84 && px <= width) fill(dc, px, top, 1, bottom - top, RED);
+        fill(dc, 0, bottom - 1, width, 1, LINE);
+        text(dc, 92, bottom - 18, "PIANO ROLL  click: add  drag: length  right-click: delete", DIMMER, fSmall);
+    }
+
     void drawArrangement(HDC dc) {
+        if (pianoView) { drawPiano(dc); return; }
         drawRuler(dc);
         int tt = trackTop();
         int stream = streamTop();
@@ -758,6 +872,136 @@ struct Host {
         }
     }
 
+    void pushUndo() {
+        if (undoStack.size() >= 24) undoStack.erase(undoStack.begin());
+        undoStack.push_back(project);
+    }
+
+    void undoEdit() {
+        if (undoStack.empty()) return;
+        project = undoStack.back();
+        undoStack.pop_back();
+        selected = std::max(0, std::min(selected, (int)project.tracks.size() - 1));
+        project.buildClips();
+        status = "UNDO";
+        if (playing) { cursorSec = currentSec(); startPlay(); }
+        else invalidate();
+    }
+
+    void addTrack() {
+        pushUndo();
+        Track t;
+        t.index = (int)project.tracks.size() + 1;
+        t.name = "TRACK " + std::to_string(t.index);
+        std::set<int> used;
+        for (auto& x : project.tracks) used.insert(x.target);
+        for (int i = 1; i <= 10; ++i) if (!used.count(i)) { t.target = i; break; }
+        project.tracks.push_back(std::move(t));
+        selected = (int)project.tracks.size() - 1;
+        project.buildClips();
+        status = "TRACK ADDED";
+        invalidate();
+    }
+
+    void deleteTrack() {
+        if (project.tracks.size() <= 1) return;
+        pushUndo();
+        project.tracks.erase(project.tracks.begin() + selected);
+        selected = std::max(0, selected - 1);
+        for (size_t i = 0; i < project.tracks.size(); ++i) project.tracks[i].index = (int)i + 1;
+        project.buildClips();
+        status = "TRACK DELETED";
+        invalidate();
+    }
+
+    void showTrackMenu(POINT pt) {
+        HMENU m = CreatePopupMenu();
+        for (int i = 0; i < (int)project.tracks.size(); ++i)
+            AppendMenuA(m, MF_STRING | (i == selected ? MF_CHECKED : 0),
+                        CMD_TRACKPICK_BASE + i, project.tracks[i].name.c_str());
+        int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (cmd >= CMD_TRACKPICK_BASE && cmd < CMD_TRACKPICK_BASE + (int)project.tracks.size()) {
+            selected = cmd - CMD_TRACKPICK_BASE;
+            invalidate();
+        }
+    }
+
+    uint32_t quantTick(uint32_t tick) const {
+        uint32_t step = std::max(1u, (uint32_t)(project.tpb / 4));
+        return ((tick + step / 2) / step) * step;
+    }
+
+    bool findPianoNote(int pitch, uint32_t tick, NoteSpan& out) const {
+        if (project.tracks.empty()) return false;
+        for (auto& c : project.tracks[selected].clips)
+            for (auto& n : c.notes)
+                if (n.note == pitch && tick >= n.start && tick < n.end) { out = n; return true; }
+        return false;
+    }
+
+    void addPianoNote(uint32_t start, uint32_t end, int pitch, int vel) {
+        if (project.tracks.empty() || pitch < 0 || pitch > 127) return;
+        start = quantTick(start);
+        end = std::max(start + (uint32_t)project.tpb / 4, quantTick(end));
+        pushUndo();
+        Track& t = project.tracks[selected];
+        t.events.push_back({start, 0x90, (uint8_t)pitch, (uint8_t)std::max(1, std::min(127, vel))});
+        t.events.push_back({end, 0x80, (uint8_t)pitch, 0});
+        std::stable_sort(t.events.begin(), t.events.end(),
+                         [](const MidiEvent& a, const MidiEvent& b) { return a.tick < b.tick; });
+        t.end = std::max(t.end, end);
+        project.buildClips();
+        status = "NOTE ADDED";
+        invalidate();
+    }
+
+    void deletePianoNote(int pitch, uint32_t tick) {
+        NoteSpan n;
+        if (!findPianoNote(pitch, tick, n)) return;
+        pushUndo();
+        Track& t = project.tracks[selected];
+        bool off = false, on = false;
+        for (auto it = t.events.begin(); it != t.events.end();) {
+            if (!on && it->tick == n.start && (it->status & 0xf0) == 0x90 && it->d1 == pitch) {
+                it = t.events.erase(it); on = true; continue;
+            }
+            if (!off && it->tick == n.end && (it->status & 0xf0) == 0x80 && it->d1 == pitch) {
+                it = t.events.erase(it); off = true; continue;
+            }
+            ++it;
+        }
+        project.buildClips();
+        status = "NOTE DELETED";
+        invalidate();
+    }
+
+    void quantizeTrack() {
+        if (project.tracks.empty()) return;
+        pushUndo();
+        Track& t = project.tracks[selected];
+        std::vector<NoteSpan> spans;
+        for (auto& c : t.clips) for (auto& n : c.notes) spans.push_back(n);
+        std::vector<MidiEvent> keep;
+        for (auto& e : t.events) {
+            int hi = e.status & 0xf0;
+            if (hi != 0x90 && hi != 0x80) keep.push_back(e);
+        }
+        uint32_t step = std::max(1u, (uint32_t)(project.tpb / 4));
+        for (auto& n : spans) {
+            uint32_t s = quantTick(n.start);
+            uint32_t e = std::max(s + step, quantTick(n.end));
+            keep.push_back({s, 0x90, n.note, 100});
+            keep.push_back({e, 0x80, n.note, 0});
+        }
+        std::stable_sort(keep.begin(), keep.end(),
+                         [](const MidiEvent& a, const MidiEvent& b) { return a.tick < b.tick; });
+        t.events.swap(keep);
+        project.buildClips();
+        status = "QUANTIZED";
+        invalidate();
+    }
+
     void selectTrack(int i) {
         if (project.tracks.empty()) return;
         selected = std::max(0, std::min(i, (int)project.tracks.size() - 1));
@@ -899,10 +1143,15 @@ struct Host {
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         if (ctrl) {
-            double old = rowH;
-            rowH = std::max(24.0, std::min(84.0, rowH * (delta > 0 ? 1.16 : 1 / 1.16)));
-            double content = (pt.y - trackTop() + scrollY) / old;
-            scrollY = (int)(content * rowH - (pt.y - trackTop()));
+            if (pianoView) {
+                pianoNoteH = std::max(2.0, std::min(12.0, pianoNoteH * (delta > 0 ? 1.16 : 1 / 1.16)));
+                scrollY = (int)((127 - pitchAtY(pt.y)) * pianoNoteH);
+            } else {
+                double old = rowH;
+                rowH = std::max(24.0, std::min(84.0, rowH * (delta > 0 ? 1.16 : 1 / 1.16)));
+                double content = (pt.y - trackTop() + scrollY) / old;
+                scrollY = (int)(content * rowH - (pt.y - trackTop()));
+            }
         } else if (alt) {
             double old = pps;
             double sec = (pt.x - viewLeft() + scrollX - 8) / old;
@@ -946,12 +1195,42 @@ struct Host {
                 case CMD_SOLO: toggleSolo(selected); break;
                 case CMD_BPMDOWN: setBpm((int)(project.bpm() + 0.5) - 1); break;
                 case CMD_BPMUP: setBpm((int)(project.bpm() + 0.5) + 1); break;
+                case CMD_VIEW:
+                    pianoView = !pianoView;
+                    scrollX = 0;
+                    scrollY = pianoView ? (int)((127 - 60) * pianoNoteH) : 0;
+                    updateScroll();
+                    invalidate();
+                    break;
+                case CMD_ADDTRACK: addTrack(); break;
+                case CMD_DELTRACK: deleteTrack(); break;
+                case CMD_UNDO: undoEdit(); break;
+                case CMD_QUANT: quantizeTrack(); break;
+                case CMD_VELDOWN: editVel = std::max(1, editVel - 8); invalidate(); break;
+                case CMD_VELUP: editVel = std::min(127, editVel + 8); invalidate(); break;
+                case CMD_TRACKSEL: { POINT p{x, y}; ClientToScreen(hwnd, &p); showTrackMenu(p); } break;
                 default: break;
                 }
                 return;
             }
         }
         if (project.tracks.empty()) return;
+        if (pianoView) {
+            if (x >= viewLeft() && y >= trackTop() && y < streamTop()) {
+                uint32_t tick = quantTick(tickAtX(x));
+                int pitch = pitchAtY(y);
+                NoteSpan n;
+                if (!findPianoNote(pitch, tick, n)) {
+                    pianoDrag = true;
+                    pianoStart = tick;
+                    pianoEnd = tick + std::max(1u, (uint32_t)project.tpb / 4);
+                    pianoPitch = pitch;
+                    SetCapture(hwnd);
+                    invalidate();
+                }
+            }
+            return;
+        }
         if (x < HEADER_W && y >= trackTop()) {
             int i = (int)((y - trackTop() + scrollY) / rowH);
             if (i >= 0 && i < (int)project.tracks.size()) {
@@ -975,6 +1254,12 @@ struct Host {
     }
 
     void onLeftUp() {
+        if (pianoDrag) {
+            pianoDrag = false;
+            ReleaseCapture();
+            addPianoNote(pianoStart, std::max(pianoEnd, pianoStart + (uint32_t)project.tpb / 4), pianoPitch, editVel);
+            return;
+        }
         if (dragging) {
             dragging = false;
             ReleaseCapture();
@@ -986,6 +1271,12 @@ struct Host {
 
     void onRight(int x, int y) {
         if (project.tracks.empty()) return;
+        if (pianoView) {
+            if (x >= viewLeft() && y >= trackTop() && y < streamTop()) {
+                deletePianoNote(pitchAtY(y), quantTick(tickAtX(x)));
+            }
+            return;
+        }
         int i = (int)((y - trackTop() + scrollY) / rowH);
         if (i < 0 || i >= (int)project.tracks.size()) return;
         selectTrack(i);
@@ -1012,6 +1303,10 @@ struct Host {
             updateScroll(); invalidate();
         } else if (dragging) {
             rangeEnd = tickAtX(x);
+            invalidate();
+        } else if (pianoDrag) {
+            uint32_t t = quantTick(tickAtX(x));
+            pianoEnd = std::max(pianoStart + (uint32_t)project.tpb / 4, t);
             invalidate();
         }
     }
@@ -1060,6 +1355,9 @@ struct Host {
         if (ctrl && vk == 'S') { if (shift) saveAs(); else save(); return true; }
         if (ctrl && vk == 'O') { openFile(); return true; }
         if (ctrl && vk == 'A') { autoMap(); return true; }
+        if (ctrl && vk == 'Z') { undoEdit(); return true; }
+        if (!ctrl && vk == 'P') { pianoView = !pianoView; scrollY = 0; updateScroll(); invalidate(); return true; }
+        if (!ctrl && vk == 'Q') { quantizeTrack(); return true; }
         if (!ctrl && vk == 'M' && !project.tracks.empty()) { toggleMute(selected); return true; }
         if (!ctrl && vk == 'S' && !project.tracks.empty()) { toggleSolo(selected); return true; }
         if (vk == VK_ESCAPE) { stopPlay(); return true; }
