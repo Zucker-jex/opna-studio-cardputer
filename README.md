@@ -183,7 +183,7 @@ PC 会看到两个接口。当前固件：
 - Program Change 选择现有 8 个 OPNA patch；
 - PC 上位机增加 Send program / Test BD；
 - quick_test 自动测试 Pitch Bend / CC1 / Aftertouch / CC7 / CC10 / CC11 / Sustain；
-- quick_test 自动测试 Pitch Bend / CC7 / CC10；
+- MIDI 接入/数据流：外屏 64-bin 频谱，内屏 10 轨实时 note 流；
 - 日志不再走 USB Serial/JTAG，而走 CDC。
 
 因为 UART 43/44 没有引出，调试/烧录注意：
@@ -196,7 +196,7 @@ PC 会看到两个接口。当前固件：
 PC 上位机：
 
 ```text
-tools/pc_host/opna_studio_host.py   # 主上位机：导入 MIDI + 音轨映射
+tools/pc_host/opna_studio_host.py   # 主上位机：导入 MIDI + 音轨映射 + 播放流
 tools/pc_host/opna_host.py          # 旧版测试/CDC 工具
 tools/pc_host/quick_test.py         # 固件自动回归
 tools/pc_host/requirements.txt

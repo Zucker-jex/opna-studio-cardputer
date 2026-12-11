@@ -29,6 +29,9 @@ OFF   FM1 FM2 FM3 FM4 FM5 FM6   SSG1 SSG2 SSG3   DRM
 8. `PLAY` streams the mapped tracks to USB-MIDI; `STOP` and `ALL OFF` silence
    the board.
 
+The bottom `PLAYBACK STREAM` pane shows every event as source track, target,
+source channel and note/CC data, so each mapped track's stream is visible.
+
 Standard MIDI files with more tracks than the board are supported: extra
 tracks default to `OFF`, and the user explicitly maps or solos the tracks they
 want. Multiple tracks can share a target if desired.

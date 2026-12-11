@@ -4,7 +4,7 @@
 Retro OPNA Studio UI. Imports standard/project .mid, maps each source track to
 FM1-6 / SSG1-3 / DRM (or OFF), and streams it to the USB-MIDI composite device.
 """
-import threading, time, tkinter as tk
+import queue, threading, time, tkinter as tk
 from dataclasses import dataclass, field
 from tkinter import filedialog, messagebox, ttk
 import mido
@@ -82,9 +82,10 @@ class App:
         self.r=r; r.title("OPNA STUDIO // MIDI HOST"); r.geometry("1120x680")
         r.configure(bg=BG); r.minsize(900,560)
         self.p=None; self.out=None; self.stop_ev=threading.Event(); self.thread=None
+        self.sq=queue.Queue()
         self.port=tk.StringVar(); self.target=tk.StringVar(); self.mute=tk.BooleanVar(); self.solo=tk.BooleanVar()
         self.status=tk.StringVar(value="IMPORT A MIDI FILE")
-        self._style(); self._ui(); self.refresh()
+        self._style(); self._ui(); self.refresh(); r.after(50,self.poll_stream)
     def _style(self):
         s=ttk.Style()
         try: s.theme_use("clam")
@@ -129,7 +130,10 @@ class App:
         tk.Checkbutton(ed,text="MUTE",variable=self.mute,bg=PANEL,fg=TEXT,selectcolor=PANEL2,activebackground=PANEL).pack(side="left",padx=6)
         tk.Checkbutton(ed,text="SOLO",variable=self.solo,bg=PANEL,fg=TEXT,selectcolor=PANEL2,activebackground=PANEL).pack(side="left",padx=2)
         ttk.Button(ed,text="APPLY",command=self.apply).pack(side="right")
-        tk.Label(self.r,textvariable=self.status,bg=BG,fg=CYAN,anchor="w",font=("Consolas",9)).pack(fill="x",padx=8,pady=(0,5))
+        tk.Label(self.r,textvariable=self.status,bg=BG,fg=CYAN,anchor="w",font=("Consolas",9)).pack(fill="x",padx=8,pady=(0,2))
+        tk.Label(self.r,text="PLAYBACK STREAM  //  SOURCE TRACK -> BOARD TARGET",bg=BG,fg=GOLD,font=("Consolas",10,"bold")).pack(anchor="w",padx=8)
+        self.stream=tk.Text(self.r,bg=BG2,fg=TEXT,relief=tk.FLAT,borderwidth=0,wrap="none",height=9,font=("Consolas",9),state="disabled")
+        self.stream.pack(fill="x",padx=8,pady=(2,6))
     def refresh(self):
         names=mido.get_output_names()
         self.port_box["values"]=names
@@ -148,7 +152,7 @@ class App:
         p=filedialog.askopenfilename(filetypes=[("MIDI","*.mid *.midi *.MID *.MIDI"),("All","*.*")])
         if not p: return
         try:
-            self.stop(); self.p=Project(p); self.fill()
+            self.stop(); self.p=Project(p); self.fill(); self.stream_clear()
             self.status.set(f"{p.split('/')[-1]}  {len(self.p.tracks)} tracks  {self.p.duration():.1f}s")
         except Exception as e: messagebox.showerror("MIDI import failed",str(e))
     def fill(self):
@@ -194,21 +198,53 @@ class App:
         if not self.out: return
         ev=self.p.events()
         if not ev: messagebox.showwarning("MIDI","No mapped tracks"); return
-        self.stop(); self.stop_ev.clear(); self.status.set("PLAYING")
+        self.stop(); self.stop_ev.clear(); self.stream_clear(); self.status.set("PLAYING")
         self.thread=threading.Thread(target=self.run,args=(ev,),daemon=True); self.thread.start()
     def run(self,ev):
         t0=time.monotonic()
         try:
-            for sec,_,m in ev:
+            for sec,ev_ti,m in ev:
                 wait=t0+sec-time.monotonic()
                 if wait>0 and self.stop_ev.wait(wait): return
                 if self.stop_ev.is_set(): return
                 self.out.send(m)
+                self.stream_event(ev_ti, m)
             self.status.set("DONE")
         except Exception:
             self.status.set("MIDI ERROR")
         finally:
             self.alloff()
+
+    def note_name(self,n):
+        names=("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")
+        return f"{names[n%12]}{n//12-1}"
+
+    def stream_event(self,ti,m):
+        if not self.p or ti>=len(self.p.tracks): return
+        t=self.p.tracks[ti]
+        typ=m.type
+        if typ=="note_on" and m.velocity: what=f"NOTE ON  {self.note_name(m.note)} V{m.velocity}"
+        elif typ=="note_off" or (typ=="note_on" and not m.velocity): what=f"NOTE OFF {self.note_name(m.note)}"
+        elif typ=="program_change": what=f"PROGRAM  {m.program}"
+        elif typ=="control_change": what=f"CC {m.control}={m.value}"
+        elif typ=="pitchwheel": what=f"PITCH {m.pitch}"
+        elif typ=="aftertouch": what=f"AFTERTOUCH {m.value}"
+        elif typ=="polytouch": what=f"POLY {self.note_name(m.note)} {m.value}"
+        else: what=typ.upper()
+        target=T2L.get(t.target,"OFF")
+        self.sq.put(f"TRK{t.index:02d} {target:<4} CH{m.channel+1:<2} {what}\n")
+    def stream_clear(self):
+        self.stream.configure(state="normal"); self.stream.delete("1.0","end"); self.stream.configure(state="disabled")
+    def write_stream(self,text):
+        self.stream.configure(state="normal"); self.stream.insert("end",text)
+        lines=int(self.stream.index("end-1c").split(".")[0])
+        if lines>400: self.stream.delete("1.0",f"{lines-400}.0")
+        self.stream.see("end"); self.stream.configure(state="disabled")
+    def poll_stream(self):
+        try:
+            while True: self.write_stream(self.sq.get_nowait())
+        except queue.Empty: pass
+        self.r.after(50,self.poll_stream)
 
 def main():
     r=tk.Tk(); App(r); r.mainloop()
