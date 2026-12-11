@@ -18,6 +18,7 @@
 #include <vector>
 #include "midi_file.h"
 #include "local_synth.h"
+#include "drum_map.h"
 
 
 static const COLORREF BG      = RGB(8, 10, 18);
@@ -453,6 +454,12 @@ struct Host {
 
     void drawPiano(HDC dc) {
         int top = arrTop(), tt = trackTop(), bottom = streamTop();
+        bool drm = !project.tracks.empty() &&
+                   project.tracks[std::max(0, std::min(selected, (int)project.tracks.size() - 1))].target == 10;
+        static const COLORREF drumCol[6] = {GOLD, ORANGE, CYAN, GREEN, PURPLE, RED};
+        auto dark = [](COLORREF c, int pct) {
+            return RGB(GetRValue(c) * pct / 100, GetGValue(c) * pct / 100, GetBValue(c) * pct / 100);
+        };
         fill(dc, 0, top, width, bottom - top, BG);
         fill(dc, 0, top, 84, RULER_H, PANEL2);
         text(dc, 8, top + 7, "PIANO", GOLD, fBold);
@@ -474,13 +481,25 @@ struct Host {
             int y = pitchY(p);
             if (y + pianoNoteH < tt || y > bottom) continue;
             bool black = (p % 12 == 1 || p % 12 == 3 || p % 12 == 6 || p % 12 == 8 || p % 12 == 10);
+            int dv = drm ? drumVoiceForNote(p) : -1;
             COLORREF keyCol = (previewActive && previewPitch == p)
-                ? GOLD : (black ? PANEL2 : RGB(28, 35, 55));
+                ? GOLD : (drm ? (dv >= 0 ? dark(drumCol[dv], 72) : RGB(18, 20, 28))
+                              : (black ? PANEL2 : RGB(28, 35, 55)));
             fill(dc, 4, y, 80, (int)pianoNoteH, keyCol);
             fill(dc, 0, y + (int)pianoNoteH - 1, 84, 1, LINE);
-            if (p % 12 == 0) {
+            if (!drm && p % 12 == 0) {
                 char b[8]; std::snprintf(b, sizeof(b), "C%d", p / 12 - 1);
                 text(dc, 8, y, b, black ? WHITE : DIM, fSmall);
+            }
+        }
+        // Available drum rows are highlighted when the track targets DRM.
+        if (drm) {
+            for (int p = 0; p <= 127; ++p) {
+                int y = pitchY(p);
+                if (y + pianoNoteH < tt || y > bottom) continue;
+                int dv = drumVoiceForNote(p);
+                if (dv >= 0)
+                    fill(dc, 84, y, width - 84, (int)pianoNoteH, dark(drumCol[dv], 22));
             }
         }
         // grid
@@ -520,7 +539,18 @@ struct Host {
         int px = viewLeft() + 8 + (int)(sec * pps) - scrollX;
         if (px >= 84 && px <= width) fill(dc, px, top, 1, bottom - top, RED);
         fill(dc, 0, bottom - 1, width, 1, LINE);
-        text(dc, 92, bottom - 18, "PIANO ROLL  click: add  drag: length  right-click: delete", DIMMER, fSmall);
+        if (drm) {
+            text(dc, 92, bottom - 32,
+                 "DRM MAP  BD35/36  SD38-40  TOP49-53/55/57/59/80-81  HH42/44/46/54/69-70/73-74",
+                 DIMMER, fSmall);
+            text(dc, 92, bottom - 18,
+                 "TOM41/43/45/47/48/50/60-66/78-79  RIM37/56/58/67-68/71-72/75-77",
+                 DIMMER, fSmall);
+        } else {
+            text(dc, 92, bottom - 18,
+                 "PIANO ROLL  click: add  drag: length  right-click: delete",
+                 DIMMER, fSmall);
+        }
     }
 
     void drawArrangement(HDC dc) {

@@ -48,15 +48,18 @@ static struct MidiSynth S;
 static QueueHandle_t s_q;
 static portMUX_TYPE s_mon_mux = portMUX_INITIALIZER_UNLOCKED;
 static int drum_index(int note) {
-  switch (note) {
-  case 36: return 0;
-  case 38: return 1;
-  case 42: case 46: return 3;
-  case 45: case 47: case 48: return 4;
-  case 49: return 2;
-  case 37: return 5;
-  default: return -1;
-  }
+  static const uint8_t map[][2] = {
+    {35,0},{36,0},{37,5},{38,1},{39,1},{40,1},
+    {41,4},{42,3},{43,4},{44,3},{45,4},{46,3},{47,4},{48,4},
+    {49,2},{50,4},{51,2},{52,2},{53,2},{54,3},{55,2},{56,5},
+    {57,2},{58,5},{59,2},{60,4},{61,4},{62,4},{63,4},{64,4},
+    {65,4},{66,4},{67,5},{68,5},{69,3},{70,3},{71,5},{72,5},
+    {73,3},{74,3},{75,5},{76,5},{77,5},{78,4},{79,4},{80,2},
+    {81,2},
+  };
+  for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+    if (map[i][0] == note) return map[i][1];
+  return -1;
 }
 
 static void mon_label(char *out, int ch, int note) {

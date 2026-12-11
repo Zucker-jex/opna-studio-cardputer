@@ -15,6 +15,7 @@
 extern "C" {
 #include "patches.h"
 }
+#include "drum_map.h"
 
 namespace {
 constexpr int SR = 48000;
@@ -133,16 +134,7 @@ struct LocalSynth::Impl {
         int hi = e.s & 0xf0;
         if (hi == 0x90 && e.d2) {
             if (ch == 9) {
-                int d = -1;
-                switch (e.d1) {
-                case 36: d = 0; break;
-                case 38: d = 1; break;
-                case 42: case 46: d = 3; break;
-                case 45: case 47: case 48: d = 4; break;
-                case 49: d = 2; break;
-                case 37: d = 5; break;
-                default: break;
-                }
+                int d = drumVoiceForNote(e.d1);
                 if (d >= 0) {
                     int lvl = e.d2 * 31 / 127;
                     if (lvl < 1) lvl = 1;
