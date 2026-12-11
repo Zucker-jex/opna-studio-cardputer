@@ -36,7 +36,20 @@ def main():
             t.solo = False
         p.tracks[0].solo = True
         assert len(p.events()) == 3  # program, note on, note off
+
+        # segment override: note-on and note-off must stay on the same channel
+        p.tracks[0].solo = False
+        p.tracks[0].overrides.append((0, 240, 6))
+        saved = path + ".edited.mid"
+        p.save(saved)
+        q = Project(saved)
+        first = q.tracks[0]
+        assert sorted(first.chans) == [6], first.chans
+        assert all(m.channel == 5 for _, m in first.msgs
+                   if m.type == "note_on"), "segment note channel"
         print("host model tests OK")
+        try: os.unlink(saved)
+        except OSError: pass
     finally:
         try: os.unlink(path)
         except OSError: pass
