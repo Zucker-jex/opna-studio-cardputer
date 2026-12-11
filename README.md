@@ -30,8 +30,8 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 
 ```text
 ESP-IDF 5.5.6 / esp32s3
-App:    947 136 B (0xE73C0)
-Merged: 1 012 672 B (0xF73C0)
+App:    971 920 B (0xED490)
+Merged: 1 037 456 B (0xFD490)
 ```
 
 > 原有双屏、音频、键盘、SEQ/MIX/SYS、存档和 MIDI 已在开发样机验证。
@@ -163,6 +163,39 @@ main/jp_font_data.h
 
 源码 TTF 不进入运行固件，生成后已从仓库删除；字体授权为 SIL OFL 1.1，见 `docs/FUSION-PIXEL-OFL.txt`。
 
+### USB MIDI 复合设备
+
+USB-C 直连 ESP32-S3，固件使用 TinyUSB：
+
+```text
+OPNA Studio Cardputer
+├── MIDI   标准 USB-MIDI
+└── CDC    OPNA Studio Console（日志）
+```
+
+PC 会看到两个接口。当前固件：
+
+- 接收 Note On/Off、CC、Program Change 等 MIDI 4-byte event；
+- 在 CDC 控制台打印收到的 MIDI 事件；
+- 还没有把 MIDI 映射到 OPNA 声部；
+- 日志不再走 USB Serial/JTAG，而走 CDC。
+
+因为 UART 43/44 没有引出，调试/烧录注意：
+
+- 应用运行后 USB 是复合设备，不是 USB Serial/JTAG；
+- 烧录/救砖需要 BOOT 键进入 ROM 下载模式；
+- CDC 控制台是 `OPNA Studio Console`；
+- MIDI 端口是 `OPNA Studio MIDI`。
+
+PC 工具：
+
+```text
+tools/pc_host/opna_host.py
+tools/pc_host/requirements.txt
+```
+
+安装依赖后运行，选择 MIDI 输出和 CDC 串口，即可用 PC 键盘发送测试音符并查看板端日志。
+
 ### 配色文件
 
 首次启动会自动生成：
@@ -213,7 +246,7 @@ ACC0..ACC5
 - 输出 `/sdcard/OPNA/opna2.mid`；
 - SMF format 0，480 PPQ，16 patterns；
 - 鼓在 MIDI channel 10；
-- 当前是 **MIDI 文件导出**，不是 USB MIDI 输入/输出。
+- USB-C 现在作为 **USB MIDI + CDC 复合设备**：DAW 使用 MIDI，CDC 作为日志控制台。
 
 ---
 
@@ -440,7 +473,7 @@ opna-studio-cardputer/
 
 - 耳机音量预设为手动选择（硬件自动静音喇叭；ADV 无检测 GPIO）；
 - SYN 页数字键用于钢琴，切页用 `Tab`/`Backspace`（设计行为）；
-- 当前没有 USB MIDI 输入/输出，只有 `.mid` 文件导出（功能边界）；
+- MIDI 输入已开始接入 USB 复合设备；OPNA 声部映射仍在下一阶段。
 - 没有外部音色包加载器（功能边界）；
 - PMD 的 PPZ8/ADPCM 声部不加载：PPZ8 静音，ADPCM stub；
 - FILES 只浏览 `/sdcard`，8.3 文件名优先；

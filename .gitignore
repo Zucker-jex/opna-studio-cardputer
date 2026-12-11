@@ -4,3 +4,6 @@ sdkconfig.old
 .pio/
 .vscode/
 dependencies.lock
+managed_components/
+__pycache__/
+*.pyc

@@ -134,3 +134,8 @@ this project.
   The 12×12 CP932 bitmap table in `main/jp_font_data.h` is generated from
   `fusion-pixel-12px-monospaced-ja.ttf` and is used only for PMD Japanese
   titles. See `docs/FUSION-PIXEL-OFL.txt`.
+
+## USB
+
+- **TinyUSB** / **espressif/esp_tinyusb** — MIT License, used for the
+  composite USB-MIDI + CDC device.

@@ -38,6 +38,7 @@
 #include "persist.h"
 #include "stats.h"
 #include "pmd_audio.h"
+#include "usb_composite.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "opna-cardputer";
@@ -378,6 +379,8 @@ extern "C" void app_main(void) {
   M5.begin(cfg);
   M5.Display.setRotation(1);
   M5.Display.setBrightness(g_backlight);
+
+  usb_composite_init();
 
   studio_guard_init();
   if (!M5.Imu.begin()) ESP_LOGW(TAG, "IMU begin failed");
