@@ -7,15 +7,19 @@
  *   - ; . , /: arrows on every page;
  *   - Fn tap: toggle MOD; hold Fn + 1..0: pattern select;
  *   - SYN: letters/2,3,5,6,7 play; other input falls through to UI.
+ *   - ESC short: back; ESC held 500 ms: exit MIDI mode.
  */#include "keyboard.h"
 #include "ui.h"
 
 #include <M5Unified.hpp>
 #include <esp_log.h>
+#include <esp_timer.h>
 
 static const char *TAG = "kbd";
 static constexpr uint8_t TCA_ADDR = 0x34;
 static bool s_fn = false;
+static bool s_esc_down = false;
+static uint32_t s_esc_ms = 0;
 
 static bool wr(uint8_t reg, uint8_t val) {
   return M5.In_I2C.writeRegister8(TCA_ADDR, reg, val, 400000);
@@ -72,6 +76,11 @@ static void press(uint8_t code) {
     if (tc) ui_text_char(tc);
     return;
   }
+  if (code == 1) {
+    s_esc_down = true;
+    s_esc_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    return;
+  }
   if (code == 3) { s_fn = true; ui_key(UI_FN_DOWN); return; }
   if (code == 2) { ui_key(UI_PAGE_NEXT); return; }
   if (code == 65) { ui_key(UI_PAGE_PREV); return; }
@@ -121,6 +130,13 @@ static void press(uint8_t code) {
 }
 
 static void release(uint8_t code) {
+  if (code == 1 && s_esc_down) {
+    s_esc_down = false;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (now_ms - s_esc_ms >= 500) ui_key(UI_MIDI_EXIT);
+    else ui_key(UI_BACK);
+    return;
+  }
   if (code == 3) { s_fn = false; ui_key(UI_FN_UP); }
   if (code == 67) ui_key(UI_OK_UP);
   char c = key_char(code);

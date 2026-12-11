@@ -731,7 +731,7 @@ static void draw_midi_main(lgfx::LovyanGFX *d) {
   char b[64];
   snprintf(b, sizeof(b), "LAST %s", mon.last[0] ? mon.last : "--");
   text_bg(d, 8, 229, b, C_CYAN, C_PANEL);
-  text_r(d, 313, 229, "MIDI MONITOR", C_DIMMER);
+  text_r(d, 313, 229, "HOLD ESC EXIT", C_DIMMER);
 }
 
 static void draw_midi_hud(lgfx::LovyanGFX *d) {
@@ -763,6 +763,7 @@ static void draw_midi_hud(lgfx::LovyanGFX *d) {
   char b[48];
   snprintf(b, sizeof(b), "%s", mon.last[0] ? mon.last : "MIDI READY");
   text_bg(d, 4, 123, b, C_CYAN, C_PANEL);
+  text_r(d, 236, 123, "HOLD ESC", C_DIMMER);
 }
 
 static void draw_external() {
@@ -1220,6 +1221,17 @@ void ui_key(int key) {
   case UI_PAGE_NEXT:
     set_page((s_page + 1) % 6);
     break;
+  case UI_MIDI_EXIT:
+    if (midi_screen_active()) {
+      studio_lock();
+      midi_synth_stop();
+      studio_unlock();
+      s_midi_attach_until = 0;
+      set_page(0);
+      set_msg("MIDI EXIT");
+      s_force_ext = s_force_hud = true;
+    }
+    break;
   case UI_MOD: s_mod = !s_mod; s_force_ext = s_force_hud = true; break;
   case UI_PAT_PREV:
   case UI_PAT_NEXT: {
@@ -1587,6 +1599,17 @@ void ui_tick() {
   uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
   static uint32_t last_tilt = 0;
   int usb_now = usb_midi_connected();
+  if (!usb_now && s_usb_was) {
+    if (midi_screen_active()) {
+      studio_lock();
+      midi_synth_stop();
+      studio_unlock();
+      s_midi_attach_until = 0;
+      set_page(0);
+      set_msg("USB OFF");
+      s_force_ext = s_force_hud = true;
+    }
+  }
   if (usb_now && !s_usb_was) s_midi_attach_until = now + 3000;
   s_usb_was = usb_now;
   if ((s_page == 1 || s_page == 4) && (now - last_tilt) >= 50) {
