@@ -86,6 +86,9 @@ struct Host {
 
     HFONT fSmall = nullptr, fUI = nullptr, fBold = nullptr, fMono = nullptr;
     HBRUSH backBrush = nullptr;
+    HDC memDC = nullptr;
+    HBITMAP memBmp = nullptr;
+    int memW = 0, memH = 0;
 
     HMIDIOUT midi = nullptr;
     int midiDevice = -1;
@@ -460,17 +463,24 @@ struct Host {
         textR(dc, width - 12, height - STATUS_H + 4, mode, playing ? GREEN : DIM, fSmall);
     }
 
+    void ensureBuffer() {
+        HDC screen = GetDC(hwnd);
+        if (!memDC) memDC = CreateCompatibleDC(screen);
+        if (!memBmp || memW != width || memH != height) {
+            if (memBmp) DeleteObject(memBmp);
+            memBmp = CreateCompatibleBitmap(screen, std::max(1, width), std::max(1, height));
+            memW = width; memH = height;
+            SelectObject(memDC, memBmp);
+        }
+        ReleaseDC(hwnd, screen);
+    }
+
     void paint() {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd, &ps);
-        HDC mem = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, std::max(1, width), std::max(1, height));
-        HGDIOBJ old = SelectObject(mem, bmp);
-        draw(mem);
-        BitBlt(dc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteObject(bmp);
-        DeleteDC(mem);
+        ensureBuffer();
+        draw(memDC);
+        BitBlt(dc, 0, 0, width, height, memDC, 0, 0, SRCCOPY);
         EndPaint(hwnd, &ps);
     }
 
@@ -813,6 +823,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Host* h = g_host;
     if (!h) return DefWindowProcA(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_ERASEBKGND: return 1;
     case WM_PAINT: h->paint(); return 0;
     case WM_SIZE:
         h->width = LOWORD(lp); h->height = HIWORD(lp);
@@ -864,6 +875,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         h->stopPlay();
         if (h->midi) { midiOutClose(h->midi); h->midi = nullptr; }
+        if (h->memBmp) { DeleteObject(h->memBmp); h->memBmp = nullptr; }
+        if (h->memDC) { DeleteDC(h->memDC); h->memDC = nullptr; }
         PostQuitMessage(0); return 0;
     default: return DefWindowProcA(hwnd, msg, wp, lp);
     }
@@ -871,6 +884,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     SetProcessDPIAware();
+    HANDLE one = CreateMutexA(nullptr, TRUE, "OPNA_STUDIO_HOST_CPP_SINGLE");
+    if (one && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND old = FindWindowA("OPNAStudioHostCPP", nullptr);
+        if (old) { ShowWindow(old, SW_RESTORE); SetForegroundWindow(old); }
+        return 0;
+    }
     Host host;
     g_host = &host;
     host.createFonts();
@@ -878,7 +897,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.hbrBackground = nullptr;
+    wc.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1));
     wc.lpszClassName = "OPNAStudioHostCPP";
     RegisterClassA(&wc);
     RECT r{0, 0, 1320, 820};
@@ -888,6 +908,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
         CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
         nullptr, nullptr, inst, nullptr);
     if (!host.hwnd) return 1;
+    if (wc.hIcon) SendMessageA(host.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wc.hIcon);
     host.width = 1320; host.height = 820;
     if (__argc > 1) {
         std::string err;
