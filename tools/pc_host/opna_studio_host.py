@@ -90,6 +90,16 @@ class Project:
                 t = Track(i + 1, name, msgs, chans, notes, tick)
                 t.color = TRACK_COLORS[len(self.tracks) % len(TRACK_COLORS)]
                 self.tracks.append(t)
+        if self.mf.type == 0 and len(self.tracks) == 1 and len(self.tracks[0].chans) > 1:
+            src = self.tracks[0]
+            split = []
+            for ch in sorted(src.chans):
+                msgs = [(tick, m) for tick, m in src.msgs if m.channel + 1 == ch]
+                name = f"CH{ch}" if src.name.startswith("Track ") else f"{src.name} CH{ch}"
+                end = max((tick for tick, _ in msgs), default=0)
+                notes = sum(1 for _, m in msgs if m.type == "note_on" and m.velocity)
+                split.append(Track(len(split) + 1, name, msgs, {ch}, notes, end))
+            self.tracks = split
         d = {}
         for tick, tempo in [(0, 500000)] + sorted(ts):
             d[tick] = tempo

@@ -1,7 +1,7 @@
 # OPNA Studio Cardputer
 
 > **面向 M5Stack Cardputer ADV 的双屏 OPNA FM 工作站**  
-> 版本 **4.0** · 2026-12-11
+> 版本 **4.0.1** · 2026-12-12
 
 OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和像素视觉语言，移植到 Cardputer ADV 的独立项目。
 
@@ -29,7 +29,8 @@ OPNA Studio Cardputer 是把 **OPNA Studio P2** 的 OPNA 引擎、音序器和�
 - **MIDI synth**：6 FM + 3 SSG + OPNA Rhythm，支持音色/通道/表情控制；
 - **MIDI 双屏**：外屏 64-bin 频谱，内屏 10 轨实时 note 流；
 - **MIDI 退出**：断开 USB 自动返回；长按 ESC 手动返回；下一次 MIDI 数据重新进入；
-- **C++ Windows 上位机**：P2 配色、DAW 编曲视图、导入/保存 MIDI、轨道映射、区段通道、实时 MUTE/SOLO/Program。
+- **C++ Windows 上位机**：P2 配色、DAW 编曲视图、导入/保存 MIDI、轨道映射、区段通道、实时 MUTE/SOLO/Program；
+- **Type-0 MIDI 自动拆分**：开发板导出的单轨多通道文件按 CH1–CH10 拆成独立轨道，再保存为 Type-1。
 
 当前固件构建：
 
@@ -40,7 +41,7 @@ Merged: 1 044 080 B (0xFEE70)
 ```
 
 > 双屏、音频、键盘、SEQ/MIX/SYS、SD 存档、PMD、USB MIDI 和 MIDI synth 已在开发样机验证。
-> v4.0 增加 USB MIDI 复合设备、双屏 MIDI 频谱/流、实时 MIDI 控制和 Windows C++ 上位机。
+> v4.0.1 增加 USB 断开/长按 ESC 退出 MIDI 模式，并修复开发板 Type-0 MIDI 的单轨多通道显示。
 > ADV 的 Stamp-S3 连接座没有引出耳机检测 GPIO，因此本项目**不实现软件自动检测**。
 > 耳机插入时由硬件 Q4 将 AMP_EN 拉低，自动关闭 NS4150B；MCU 始终把 AMP_EN 保持高。
 > SYS 的 `Output` 只是耳机音量预设，不控制这个硬件静音。

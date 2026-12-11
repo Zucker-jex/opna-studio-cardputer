@@ -132,7 +132,7 @@ jobs:
             release/firmware/*
             release/host/*
           body: |
-            OPNA Studio Cardputer **4.0**.
+            OPNA Studio Cardputer **${{ github.ref_name }}**.
 
             ### Firmware
 
@@ -140,7 +140,7 @@ jobs:
 
             ```bash
             esptool.py --chip esp32s3 -p /dev/ttyACM0 \
-              write_flash 0x0 opna-studio-cardputer-4.0-merged.bin
+              write_flash 0x0 opna-studio-cardputer-${{ github.ref_name }}-merged.bin
             ```
 
             USB-C is a composite **USB MIDI + CDC** device. CDC is the log
@@ -148,7 +148,7 @@ jobs:
 
             ### Windows host
 
-            `opna-studio-host-cpp-4.0.exe` is a statically linked Win32 C++
+            `opna-studio-host-cpp-${{ github.ref_name }}.exe` is a statically linked Win32 C++
             build. It imports MIDI, maps tracks to FM/SSG/DRM, edits segment
             routing, saves MIDI, and supports live mute/solo/program changes.
 

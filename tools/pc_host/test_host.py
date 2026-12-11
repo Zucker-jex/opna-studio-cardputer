@@ -37,6 +37,22 @@ def main():
         p.tracks[0].solo = True
         assert len(p.events()) == 3  # program, note on, note off
 
+        # Type-0 multi-channel file must split into one track per channel
+        mf0 = mido.MidiFile(type=0, ticks_per_beat=480)
+        tr0 = mido.MidiTrack(); mf0.tracks.append(tr0)
+        tr0.append(mido.Message("note_on", note=60, velocity=90, channel=0, time=0))
+        tr0.append(mido.Message("note_off", note=60, velocity=0, channel=0, time=240))
+        tr0.append(mido.Message("note_on", note=36, velocity=90, channel=9, time=0))
+        tr0.append(mido.Message("note_off", note=36, velocity=0, channel=9, time=240))
+        fd0, path0 = tempfile.mkstemp(suffix=".mid"); os.close(fd0)
+        mf0.save(path0)
+        p0 = Project(path0)
+        assert len(p0.tracks) == 2
+        assert T2L[p0.tracks[0].target] == "FM1"
+        assert T2L[p0.tracks[1].target] == "DRM"
+        os.unlink(path0)
+        print("type0_split OK")
+
         # segment override: note-on and note-off must stay on the same channel
         p.tracks[0].solo = False
         p.tracks[0].overrides.append((0, 240, 6))

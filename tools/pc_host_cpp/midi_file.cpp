@@ -30,6 +30,34 @@ static void wrvlq(std::vector<uint8_t>& d, uint32_t v) {
     while (n) d.push_back(b[--n]);
 }
 
+static std::vector<Track> splitChannels(const std::vector<Track>& in) {
+    std::vector<Track> out;
+    int index = 1;
+    for (auto& src : in) {
+        if (src.channels.size() <= 1) {
+            Track t = src;
+            t.index = index++;
+            out.push_back(std::move(t));
+            continue;
+        }
+        for (int ch : src.channels) {
+            Track t;
+            t.index = index++;
+            t.name = (src.name.empty() || src.name.rfind("Track ", 0) == 0)
+                         ? ("CH" + std::to_string(ch)) : (src.name + " CH" + std::to_string(ch));
+            t.channels.insert(ch);
+            for (auto& e : src.events) {
+                if ((e.status & 0x0f) + 1 != ch) continue;
+                t.events.push_back(e);
+                t.end = std::max(t.end, e.tick);
+                if ((e.status & 0xf0) == 0x90 && e.d2) t.notes++;
+            }
+            out.push_back(std::move(t));
+        }
+    }
+    return out;
+}
+
 bool Project::load(const std::string& p, std::string& err) {
     std::ifstream f(p, std::ios::binary);
     if (!f) { err = "cannot open file"; return false; }
@@ -37,6 +65,7 @@ bool Project::load(const std::string& p, std::string& err) {
     if (d.size() < 18 || memcmp(d.data(), "MThd", 4)) { err = "not a MIDI file"; return false; }
     uint32_t hlen = rd32(d.data() + 4);
     if (hlen < 6 || d.size() < 8 + hlen) { err = "bad MIDI header"; return false; }
+    uint16_t format = rd16(d.data() + 8);
     uint16_t ntracks = rd16(d.data() + 10);
     tpb = rd16(d.data() + 12);
     if (!tpb) { err = "invalid PPQ"; return false; }
@@ -97,6 +126,8 @@ bool Project::load(const std::string& p, std::string& err) {
         if (!tr.events.empty()) tracks.push_back(std::move(tr));
         pos = end;
     }
+    if (format == 0 && tracks.size() == 1 && tracks[0].channels.size() > 1)
+        tracks = splitChannels(tracks);
     std::sort(tempos.begin(), tempos.end());
     std::map<uint32_t, uint32_t> dedup;
     for (auto& t : tempos) dedup[t.first] = t.second;
